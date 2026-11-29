@@ -44,6 +44,19 @@ Quick start::
     print(gd.designTree())
     gd.exportGDML("~/calorimeter.gdml")          # grows world to fit
 
+Optical properties (for Geant4's optical physics)::
+
+    gd.addMaterial("LYSO", "7.1 g/cm3", formula="Lu9Y1Si5O25")
+    gd.addMatrix("LYSO_RINDEX", [("2.0*eV", 1.82), ("3.5*eV", 1.82)])
+    gd.addMatrix("LYSO_YIELD", "27000/MeV")
+    gd.setMaterialProperty("LYSO", "RINDEX", "LYSO_RINDEX")
+    gd.setMaterialProperty("LYSO", "SCINTILLATIONYIELD", "LYSO_YIELD")
+    gd.addMatrix("Teflon_R", [("2.0*eV", 0.95), ("3.5*eV", 0.95)])
+    teflon = gd.makeOpticalSurface("Teflon", model="unified",
+                                   finish="groundbackpainted", value=0.1,
+                                   properties={"REFLECTIVITY": "Teflon_R"})
+    gd.setSkinSurface(xtal, teflon)
+
 Conventions:
   * Solid dimensions follow the GDML element of the same name (box x/y/z are
     FULL lengths, eltube dx/dy/dz HALF lengths - see each make* docstring).
@@ -112,6 +125,9 @@ __all__ = [
     "getVolume", "getSolid",
     # materials
     "listMaterials", "addMaterial", "assignMaterial",
+    # optical properties
+    "addMatrix", "setMaterialProperty", "makeOpticalSurface",
+    "setSkinSurface", "setBorderSurface",
     # inspection / output
     "describe", "designTree", "exportGDML", "apiSummary",
 ]
@@ -578,6 +594,335 @@ def removeVolume(volume, force=False):
     vol.removeObjectsFromDocument()
     doc.removeObject(vol.Name)
     doc.recompute()
+
+
+# ---------------------------------------------------------------------------
+#   Optical properties: GDML <matrix>, material and surface <property>,
+#   <opticalsurface>, <skinsurface>, <bordersurface>
+# ---------------------------------------------------------------------------
+# Property names Geant4 11.4 knows (G4MaterialPropertiesIndex.hh).  Vector
+# properties are tables of (photon energy, value); const properties are
+# single values.  The GDML reader treats a one-column matrix as a const
+# property and needs two columns otherwise.
+_VECTOR_PROPERTIES = frozenset("""
+    RINDEX REFLECTIVITY REALRINDEX IMAGINARYRINDEX EFFICIENCY TRANSMITTANCE
+    SPECULARLOBECONSTANT SPECULARSPIKECONSTANT BACKSCATTERCONSTANT GROUPVEL
+    MIEHG RAYLEIGH WLSCOMPONENT WLSABSLENGTH WLSCOMPONENT2 WLSABSLENGTH2
+    ABSLENGTH PROTONSCINTILLATIONYIELD DEUTERONSCINTILLATIONYIELD
+    TRITONSCINTILLATIONYIELD ALPHASCINTILLATIONYIELD IONSCINTILLATIONYIELD
+    ELECTRONSCINTILLATIONYIELD SCINTILLATIONCOMPONENT1 SCINTILLATIONCOMPONENT2
+    SCINTILLATIONCOMPONENT3 COATEDRINDEX""".split())
+_CONST_PROPERTIES = frozenset("""
+    SURFACEROUGHNESS ISOTHERMAL_COMPRESSIBILITY RS_SCALE_FACTOR
+    WLSMEANNUMBERPHOTONS WLSTIMECONSTANT WLSMEANNUMBERPHOTONS2 WLSTIMECONSTANT2
+    MIEHG_FORWARD MIEHG_BACKWARD MIEHG_FORWARD_RATIO SCINTILLATIONYIELD
+    RESOLUTIONSCALE FERMIPOT DIFFUSION SPINFLIP LOSS LOSSCS ABSCS SCATCS
+    MR_NBTHETA MR_NBE MR_RRMS MR_CORRLEN MR_THETAMIN MR_THETAMAX MR_EMIN
+    MR_EMAX MR_ANGNOTHETA MR_ANGNOPHI MR_ANGCUT SCINTILLATIONTIMECONSTANT1
+    SCINTILLATIONTIMECONSTANT2 SCINTILLATIONTIMECONSTANT3 SCINTILLATIONRISETIME1
+    SCINTILLATIONRISETIME2 SCINTILLATIONRISETIME3 SCINTILLATIONYIELD1
+    SCINTILLATIONYIELD2 SCINTILLATIONYIELD3 COATEDTHICKNESS
+    COATEDFRUSTRATEDTRANSMISSION""".split()) | frozenset(
+    f"{p}SCINTILLATION{q}{i}"
+    for p in ("PROTON", "DEUTERON", "TRITON", "ALPHA", "ION", "ELECTRON")
+    for q in ("YIELD", "TIMECONSTANT") for i in (1, 2, 3))
+# G4OpticalSurface choices, as in GDMLObjects.GDMLopticalsurface
+_SURFACE_MODELS = ("glisur", "unified", "LUT", "DAVIS", "dichroic")
+_SURFACE_TYPES = ("dielectric_metal", "dielectric_dielectric", "dielectric_LUT",
+                  "dielectric_LUTDAVIS", "dielectric_dichroic", "firsov",
+                  "x_ray", "coated")
+_SURFACE_FINISHES = (
+    "polished", "polishedfrontpainted", "polishedbackpainted",
+    "ground", "groundfrontpainted", "groundbackpainted",
+    "polishedlumirrorair", "polishedlumirrorglue", "polishedair",
+    "polishedteflonair", "polishedtioair", "polishedtyvekair",
+    "polishedvm2000air", "polishedvm2000glue",
+    "etchedlumirrorair", "etchedlumirrorglue", "etchedair", "etchedteflonair",
+    "etchedtioair", "etchedtyvekair", "etchedvm2000air", "etchedvm2000glue",
+    "groundlumirrorair", "groundlumirrorglue", "groundair", "groundteflonair",
+    "groundtioair", "groundtyvekair", "groundvm2000air", "groundvm2000glue",
+    "Rough_LUT", "RoughTeflon_LUT", "RoughESR_LUT", "RoughESRGrease_LUT",
+    "Polished_LUT", "PolishedTeflon_LUT", "PolishedESR_LUT",
+    "PolishedESRGrease_LUT", "Detector_LUT")
+
+
+def _opticalGroup(doc, name):
+    """The Opticals/<name> group ('Matrix' or 'Surfaces'), created if needed,
+    as importGDML.processOpticals makes it."""
+    from .importGDML import newGroupPython
+
+    grp = doc.getObject(name)
+    if grp is not None:
+        return grp
+    opticals = doc.getObject("Opticals")
+    if opticals is None:
+        opticals = doc.addObject("App::DocumentObjectGroupPython", "Opticals")
+    return newGroupPython(opticals, name)
+
+
+def _cellText(v):
+    if isinstance(v, bool):
+        raise ValueError("matrix values must be numbers or expressions")
+    if isinstance(v, (int, float)):
+        return repr(float(v))
+    v = str(v).strip()
+    if not v or v.startswith("=") or any(c.isspace() for c in v):
+        raise ValueError(f"bad matrix value {v!r}: a number or an expression "
+                         "without spaces such as '2.0*eV' or '10000/MeV'")
+    return v
+
+
+def _findMatrix(doc, matrix):
+    """A matrix object (GDMLmatrix or spreadsheet in Opticals/Matrix) by
+    object or name; returns (object, columns, rows)."""
+    if not isinstance(matrix, str):
+        matrix = matrix.Label
+    grp = doc.getObject("Matrix")
+    for o in getattr(grp, "Group", []):
+        if o.Label == matrix:
+            if o.TypeId == "Spreadsheet::Sheet":   # count the filled cells,
+                cols, rows = 0, 0                    # as the exporter does
+                while True:
+                    try:
+                        o.get(chr(ord("A") + cols) + "1")
+                        cols += 1
+                    except Exception:
+                        break
+                while True:
+                    try:
+                        o.get("A" + str(rows + 1))
+                        rows += 1
+                    except Exception:
+                        break
+                return o, cols, rows
+            return o, int(o.coldim), len(o.values.split()) // max(int(o.coldim), 1)
+    raise ValueError(f"no matrix '{matrix}': define it with addMatrix()")
+
+
+def _checkPropertyMatrix(doc, propName, matrix, custom):
+    obj, cols, rows = _findMatrix(doc, matrix)
+    if propName in _VECTOR_PROPERTIES:
+        if cols != 2 or rows < 2:
+            raise ValueError(
+                f"{propName} is a table: its matrix needs 2 columns (photon "
+                f"energy, value) and at least 2 rows, '{obj.Label}' has "
+                f"{cols} x {rows}")
+    elif propName in _CONST_PROPERTIES:
+        if cols != 1 or rows != 1:
+            raise ValueError(
+                f"{propName} is a constant: its matrix needs one value, "
+                f"'{obj.Label}' has {cols} x {rows}")
+    elif not custom:
+        import difflib
+
+        close = difflib.get_close_matches(
+            propName, sorted(_VECTOR_PROPERTIES | _CONST_PROPERTIES), n=3)
+        raise ValueError(
+            f"'{propName}' is not a Geant4 material property"
+            + (f" - did you mean {close}?" if close else "")
+            + " (custom=True to use it anyway)")
+    return obj
+
+
+def _setPropertyRef(obj, propName, matrixLabel):
+    if not hasattr(obj, propName):
+        obj.addProperty("App::PropertyString", propName, "Properties",
+                        "Property Name")
+    elif obj.getGroupOfProperty(propName) != "Properties":
+        raise ValueError(f"'{propName}' clashes with an existing property of "
+                         f"'{obj.Label}'")
+    setattr(obj, propName, matrixLabel)
+
+
+def addMatrix(name, values, coldim=None, doc=None):
+    """GDML <matrix>: a constant or a table, for optical properties.
+
+    values: one value - a constant, e.g. 10000/MeV for SCINTILLATIONYIELD -
+            or a list of rows, e.g. [("2.0*eV", 1.82), ("3.0*eV", 1.84)]
+            for RINDEX, or a flat list with coldim given.
+    A value is a number or a Geant4 expression without spaces ('2.0*eV',
+    '40*cm', '1/MeV'); it is written to GDML as given, so a bare number
+    is in Geant4's internal units (MeV, mm, ns).  Photon energies must
+    increase down a table.  Stored as importGDML stores matrices: a
+    GDMLmatrix for one value, a spreadsheet in Opticals/Matrix for a
+    table.  Returns the matrix object."""
+    from .GDMLObjects import GDMLmatrix
+    from .importGDML import newGroupPython
+
+    doc = _G._getDoc(doc)
+    _checkName(name)
+    if doc.getObjectsByLabel(name):
+        raise ValueError(f"'{name}' is already used in {doc.Name}")
+    if isinstance(values, (list, tuple)):
+        if values and all(isinstance(r, (list, tuple)) for r in values):
+            if coldim is not None and any(len(r) != coldim for r in values):
+                raise ValueError(f"every row needs {coldim} values")
+            ncol = len(values[0])
+            if any(len(r) != ncol for r in values):
+                raise ValueError("every row needs the same number of values")
+            rows = [[_cellText(v) for v in r] for r in values]
+        else:
+            ncol = int(coldim or 1)
+            flat = [_cellText(v) for v in values]
+            if not flat or len(flat) % ncol:
+                raise ValueError(f"{len(flat)} values do not fill rows of {ncol}")
+            rows = [flat[i:i + ncol] for i in range(0, len(flat), ncol)]
+    else:
+        ncol, rows = 1, [[_cellText(values)]]
+    if coldim is not None and int(coldim) != ncol:
+        raise ValueError(f"coldim {coldim} does not match rows of {ncol}")
+    if ncol == 2 and len(rows) > 1:
+        try:
+            energies = [float(r[0].split("*")[0]) for r in rows]
+            if any(b <= a for a, b in zip(energies, energies[1:])):
+                raise ValueError("photon energies must increase down the table")
+        except ValueError as exc:
+            if "increase" in str(exc):
+                raise
+    grp = _opticalGroup(doc, "Matrix")
+    if len(rows) == 1 and ncol == 1:
+        obj = newGroupPython(grp, name)
+        GDMLmatrix(obj, name, 1, rows[0][0])
+        obj.Label = name
+        return obj
+    sheet = grp.newObject("Spreadsheet::Sheet", name)
+    sheet.Label = name
+    for i, row in enumerate(rows):
+        for j, v in enumerate(row):
+            sheet.set(chr(ord("A") + j) + str(i + 1), v)
+    sheet.recompute()
+    for i, row in enumerate(rows):          # the exporter writes str(get())
+        for j, v in enumerate(row):
+            got = sheet.get(chr(ord("A") + j) + str(i + 1))
+            if isinstance(got, (int, float)):
+                ok = _isNumber(v) and \
+                    abs(float(got) - float(v)) <= 1e-12 * max(1.0, abs(float(v)))
+            else:
+                ok = str(got) == v
+            if not ok:
+                doc.removeObject(sheet.Name)
+                raise ValueError(f"the spreadsheet stored {v!r} as {got!r}; "
+                                 "write it as a plain number or an expression "
+                                 "with '*', e.g. '2.0*eV'")
+    return sheet
+
+
+def _isNumber(v):
+    try:
+        float(v)
+        return True
+    except ValueError:
+        return False
+
+
+def setMaterialProperty(material, propName, matrix, custom=False, doc=None):
+    """Attach an optical property to a material: GDML <property name=propName
+    ref=matrix/> inside <material>.  material: the name of a material in the
+    document (one added with addMaterial, or a G4_* material, whose full
+    definition the exporter then writes).  matrix: a matrix from addMatrix
+    (object or name) - a two-column table for vector properties (RINDEX,
+    ABSLENGTH, SCINTILLATIONCOMPONENT1, ...), one value for constants
+    (SCINTILLATIONYIELD, RESOLUTIONSCALE, SCINTILLATIONTIMECONSTANT1, ...).
+    Names outside Geant4's list need custom=True.  Returns the material."""
+    from .GDMLObjects import GDMLmaterial
+
+    doc = _G._getDoc(doc)
+    material = _G._resolveMaterial(material)
+    objs = [o for o in doc.getObjectsByLabel(material)
+            if isinstance(getattr(o, "Proxy", None), GDMLmaterial)]
+    if not objs:
+        raise ValueError(f"material '{material}' has no material object in "
+                         f"{doc.Name}")
+    mat = objs[0]
+    m = _checkPropertyMatrix(doc, propName, matrix, custom)
+    _setPropertyRef(mat, propName, m.Label)
+    return mat
+
+
+def makeOpticalSurface(name, model="glisur", finish="polished",
+                       type="dielectric_dielectric", value=1.0,
+                       properties=None, doc=None):
+    """GDML <opticalsurface> (a G4OpticalSurface); the defaults are
+    G4OpticalSurface's.  value is sigma_alpha (radians) for the unified
+    model, polish for glisur.  properties: {property name: matrix}, e.g.
+    {"REFLECTIVITY": "TeflonReflectivity"}.  Attach it to a volume with
+    setSkinSurface, or between two placements with setBorderSurface.
+    Returns the surface object."""
+    from .GDMLObjects import GDMLopticalsurface
+    from .importGDML import newGroupPython
+
+    doc = _G._getDoc(doc)
+    _checkName(name)
+    if doc.getObjectsByLabel(name):
+        raise ValueError(f"'{name}' is already used in {doc.Name}")
+    for v, choices, what in ((model, _SURFACE_MODELS, "model"),
+                             (finish, _SURFACE_FINISHES, "finish"),
+                             (type, _SURFACE_TYPES, "type")):
+        if v not in choices:
+            raise ValueError(f"{what} '{v}' not one of {list(choices)}")
+    props = dict(properties or {})
+    checked = {p: _checkPropertyMatrix(doc, p, m, False).Label
+               for p, m in props.items()}
+    obj = newGroupPython(_opticalGroup(doc, "Surfaces"), name)
+    GDMLopticalsurface(obj, name, model, finish, type, float(value))
+    obj.Label = name
+    for p, label in checked.items():
+        _setPropertyRef(obj, p, label)
+    return obj
+
+
+def _findSurface(doc, surface):
+    label = surface if isinstance(surface, str) else surface.Label
+    grp = doc.getObject("Surfaces")
+    if not any(o.Label == label for o in getattr(grp, "Group", [])):
+        raise ValueError(f"no optical surface '{label}': make it with "
+                         "makeOpticalSurface()")
+    return label
+
+
+def setSkinSurface(volume, surface):
+    """GDML <skinsurface>: surround a volume with an optical surface (e.g. a
+    crystal's wrapping).  volume: a volume or its solid."""
+    from .importGDML import setSkinSurface as _setSkin
+
+    vol = getVolume(volume)
+    doc = vol.Document
+    label = _findSurface(doc, surface)
+    _setSkin(doc, vol.Name, label)
+    if vol.SkinSurface != label:
+        raise RuntimeError(f"could not set the skin surface of {vol.Label}")
+    return vol
+
+
+def setBorderSurface(name, surface, pv1, pv2, checkCommonFaces=False):
+    """GDML <bordersurface>: an optical surface for photons going from
+    placement pv1 into placement pv2 (Geant4 border surfaces are ordered:
+    add a second one for the reverse direction).  pv1, pv2: volumes (their
+    placement) or copies from placeCopy.  checkCommonFaces=True makes the
+    exporter write it only where the two shapes share a face.  Returns the
+    border-surface object."""
+    from .GDMLObjects import GDMLbordersurface
+
+    placements = []
+    for pv in (pv1, pv2):
+        if pv.TypeId != "App::Link":
+            pv = getVolume(pv)
+            if pv is getWorld(pv.Document):
+                raise ValueError("the world volume has no placement")
+        placements.append(pv)
+    if placements[0] is placements[1]:
+        raise ValueError("pv1 and pv2 must be different placements")
+    doc = placements[0].Document
+    _checkName(name)
+    if doc.getObjectsByLabel(name):
+        raise ValueError(f"'{name}' is already used in {doc.Name}")
+    label = _findSurface(doc, surface)
+    obj = doc.addObject("App::FeaturePython", name)
+    GDMLbordersurface(obj, name, label, placements[0], placements[1],
+                      bool(checkCommonFaces))
+    obj.Label = name
+    doc.recompute()
+    return obj
 
 
 # ---------------------------------------------------------------------------
