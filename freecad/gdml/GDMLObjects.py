@@ -1534,9 +1534,10 @@ class GDMLPara(GDMLsolid):
         vyz1 = [v5, v8, v4, v1, v5]
         vyz2 = [v2, v3, v7, v6, v2]
 
-        # Apply alpha angle distortions
+        # Apply alpha angle distortions: the face at +y is shifted along x
+        # by y * tan(alpha), as in G4Para
         #
-        dx = z * math.tan(alpha)
+        dx = y * math.tan(alpha)
         for i in range(0, 4):
             vzx2[i][0] += dx
         #
