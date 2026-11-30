@@ -319,6 +319,12 @@ gd.exportGDML("~/demo.gdml")               # grows the world box to fit
 - Also: `listMaterials`, `addMaterial` (formula or mixture),
   `assignMaterial`, `makeUnion` / `makeIntersection`, `makeAssembly`,
   `placeCopy` (another physvol of a volume), `describe`, `fitWorld`.
+- Optical properties, for Geant4's optical physics: `addMatrix` (a
+  constant or a table such as `[("2.0*eV", 1.82), ("3.5*eV", 1.84)]`),
+  `setMaterialProperty` (e.g. RINDEX, SCINTILLATIONYIELD on a material),
+  `makeOpticalSurface`, `setSkinSurface` (a wrapping round a volume) and
+  `setBorderSurface` (between two placements).  New in 2.2.17; the GDML
+  they write has not yet been loaded into Geant4.
 - `print(gd.apiSummary())` lists every function; `help(gd.makeCone)` shows
   its parameters.
 - `exportGDML` needs FreeCAD running with its GUI.
