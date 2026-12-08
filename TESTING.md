@@ -4,7 +4,7 @@ Testing uses the companion repository
 [FreeCAD_GDML_Test_Collection](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection):
 FreeCAD test files, GDML test files, committed baselines (exported GDML and
 centres of gravity), and an automated harness under
-[`autotest/`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_1.1.4/autotest)
+[`autotest/`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_26.3/autotest)
 (see its README for every option). Each FreeCAD version is tested on its own
 branch of the test repo:
 
@@ -13,7 +13,8 @@ branch of the test repo:
 | 1.1.3 | [`test_FC_1.1.3`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_1.1.3) | [FreeCAD 1.1.3](#freecad-113--october-2026) |
 | 1.1.4 | [`test_FC_1.1.4`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_1.1.4) | [FreeCAD 1.1.4](#freecad-114--october-2026) |
 | 1.1.4, GDML 2.2.13 | [`test_GDML_2.2.13`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_GDML_2.2.13) | [GDML 2.2.13](#gdml-2213-on-freecad-114--november-2026) |
-| 26.3 | to do | |
+| 26.3rc2 | [`test_FC_26.3rc`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_26.3rc) | [FreeCAD 26.3](#freecad-263--december-2026) |
+| 26.3 | [`test_FC_26.3`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_26.3) | [FreeCAD 26.3](#freecad-263--december-2026) |
 
 ## What is tested
 
@@ -217,13 +218,64 @@ run in the same FreeCAD through the FreeCAD MCP server:
 - Geant4 reported 22 overlap warnings because the self-test put most of its
   solids at the origin; it now places them 50 mm apart (2.2.15).
 
+## FreeCAD 26.3 — December 2026
+
+Same Mac, FreeCAD 26.3.0 release (build 20261203; Python 3.13.18, OCC 8.0.2),
+GDML Main `bbef4a5e` (2.2.17), test repo branch
+[`test_FC_26.3`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_26.3),
+run `fc263`. Compared file by file with 26.3rc2 (run `fc263rc2-b`, 1 November:
+26.3.0rc2, Python 3.13.15, OCC 8.0.1, GDML `ff23b2bf`, test repo branch
+[`test_FC_26.3rc`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_26.3rc))
+and with 1.1.4 (run `gdml-2.2.13`); report in
+`autotest_results/fc263-vs-rc2-114`.
+
+**FreeCAD side: same as 1.1.4 apart from the items below.** 98 files tested:
+95 OK, 3 `OK_WITH_WARNINGS`, the three real overlaps listed under 1.1.4
+(`PathArray`, `array-of-array-of-solid`, the `assembly.gdml` round trip). No
+Report View errors.
+
+**Geant4: unchanged.** 49 MATCH, 24 DIFF, 7 not compared. Every file has the
+same status as on 26.3rc2 and 1.1.4: `COG_Expanded_simple_array` aborts, and
+Munther's checker fails on `mirrorTest-*` and `Target-Unmeshed`.
+
+Differences from 1.1.4:
+
+| file | difference | cause |
+|---|---|---|
+| `extrudedParabola-2` | FreeCAD volume 3.11 → 2.98 cm³ (−4.1 %), centre of mass (21.54, −20.05) → (21.35, −19.57) mm; rc2 and release | **FreeCAD 26.3's volume calculation is wrong; the geometry is right.** The profile is an arc of parabola closed by two lines, extruded 10 mm; its exact volume is 3108.6 mm³ with the centre at (21.539, −20.052, 5) mm, which is what 1.1.4 gives. In 26.3 the end faces have the exact area (310.860 mm²) and a fine mesh of the solid has 3108.4 mm³, but `Shape.Volume` is 2976.2 mm³, also for the shape saved in the file by the older FreeCAD. It is OCC 8's volume integration over the extruded parabola face, and depends on the direction of the parabola's axis: for the same arc closed by its chord (4980 mm³) it is exact at 0°, 45°–135° and 180°, and 40–140 mm³ short at 15°, 30°, 150° and 165° (period 180°; this file's axis is at −149.7°). Only the COG reference is affected: the GDML export takes points on the edge and is unchanged. To report to FreeCAD. |
+| `InvoluteGear` | release only: exported tessellation 1046 → 1136 facets | no GDML export change since rc2, so OCC 8.0.2 meshing or a Gears addon update. Volume and centre of mass unchanged; Geant4 still MATCH. |
+| `Sweep` | 362 → 364 facets | OCC 8 meshing; Geant4 status unchanged |
+| `Chamfer_and_fillet`, `fillet`, `duplicated_bolts`, `duplicated_nuts`, `extrudeAllShapes` | exported points differ in the last digits, same facet counts | OCC 8; Geant4 status unchanged |
+
+`extrudedParabola-2` is also a Geant4 DIFF on every version for a reason of
+GDML's own: the exporter writes the parabola as 12 `xtru` vertices, whose
+polygon has 3057 mm³, 1.6 % below the exact volume, and Geant4 measures that
+polygon (3.06 cm³). More points on curved edges would bring it within
+tolerance.
+
+From rc2 to the release: the rc2 `CONSOLE_ERRORS` on `assembly.gdml`
+(Python 3.13 `SyntaxWarning: invalid escape sequence '\['` in
+`preProcessLoops.py`) is gone with the raw-string fix in GDML 2.2.16;
+otherwise only `InvoluteGear` (above) and last-digit differences.
+
+Setup notes: 26.3 keeps its own user `Mod` directory
+(`~/Library/Application Support/FreeCAD/v26-3/Mod`). For rc2 its `GDML`
+symlink pointed at an old checkout and Fasteners / Gears were missing; the
+release reused that directory after they were fixed. `autotest/check_setup.sh`
+shows all three. `run_versions.sh` now refuses to start while another FreeCAD
+is open (the cause of the 22 Document Recovery dialogs in the 2.2.13 run).
+
 ## TODO
 
 - [x] **FreeCAD 1.1.4**: full run, Geant4 comparison, compare with 1.1.3.
 - [x] **GDML 2.2.13** on FreeCAD 1.1.4: full run, Geant4 comparison, compare
       with 1 November; scripting API self-test.
-- [ ] **FreeCAD 26.3** (rc2 now, then release): full run and Geant4
-      comparison.
+- [x] **FreeCAD 26.3** (rc2, then release): full run, Geant4 comparison,
+      compare with 1.1.4.
+- [ ] Report the FreeCAD 26.3 / OCC 8 `Shape.Volume` error on extruded parabola
+      arcs (`extrudedParabola-2`); reproducer in the issue draft.
+- [ ] Export curved `xtru` edges with more points (`extrudedParabola-2`
+      is 1.6 % small in Geant4).
 - [ ] Enlarge the world boxes of `PathArray` and `array-of-array-of-solid`.
 - [ ] Export log on Windows (written to be portable; not yet run there).
 - [ ] Resolve the open items above; refresh the committed baselines once the
