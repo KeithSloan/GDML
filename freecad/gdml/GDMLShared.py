@@ -1311,7 +1311,14 @@ def setPlacement(obj, xml, invertRotation=True):
             rotY = FreeCAD.Rotation(FreeCAD.Vector(0, 1, 0), y)
             rotZ = FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), z)
 
-            rot = rotX * rotY * rotZ
+            if invertRotation:
+                # physvol: Geant4 turns the daughter by (Rz*Ry*Rx)^-1
+                rot = rotX * rotY * rotZ
+            else:
+                # a boolean's second solid: Geant4 turns it by Rz*Ry*Rx
+                # (rotateX, rotateY, rotateZ, not inverted).  Rx*Ry*Rz was
+                # only the same for a turn about one axis.
+                rot = rotZ * rotY * rotX
             obj.Placement.Rotation = rot
 
     else:
@@ -1345,7 +1352,14 @@ def setPlacement(obj, xml, invertRotation=True):
             rotY = FreeCAD.Rotation(FreeCAD.Vector(0, 1, 0), y)
             rotZ = FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), z)
 
-            rot = rotX * rotY * rotZ
+            if invertRotation:
+                # physvol: Geant4 turns the daughter by (Rz*Ry*Rx)^-1
+                rot = rotX * rotY * rotZ
+            else:
+                # a boolean's second solid: Geant4 turns it by Rz*Ry*Rx
+                # (rotateX, rotateY, rotateZ, not inverted).  Rx*Ry*Rz was
+                # only the same for a turn about one axis.
+                rot = rotZ * rotY * rotX
             obj.Placement.Rotation = rot
 
     createGdmlSheetEntry(obj, xml)

@@ -723,6 +723,10 @@ def addPhysVolPlacement(obj, xmlVol, placement, pvName=None, refName=None) -> No
         else:
             pvName = NameManager.getPhysvolName(obj)
 
+    if pvName is not None:
+        # border surfaces refer to physvols by these names (_placedPVnames)
+        _placedPVnames.setdefault(obj, []).append(pvName)
+
     if not hasattr(obj, "CopyNumber"):
         if pvName is None:
             pvol = ET.SubElement(xmlVol, "physvol")
@@ -893,6 +897,22 @@ def exportScaling(name, xml, scl):
         {"name": sclName, "x": str(x), "y": str(y), "z": str(z)},
     )
     ET.SubElement(xml, "scaleref", {"ref": sclName})
+
+
+def exportSolidRotation(name, xml, rot):
+    """Rotation of a boolean's second solid or of a multiUnionNode.
+
+    Geant4's GDML reader builds these as rotateX(x), rotateY(y), rotateZ(z),
+    i.e. Rz*Ry*Rx applied to the solid, and - unlike a physvol - does not
+    invert it.  exportRotation(rot, invertRotation=False) writes the angles
+    of Rx*Ry*Rz = rot, which is only the same for a turn about one axis
+    (UnionTest: tube turned about two axes, centre of mass 0.1 mm off), and
+    the multiUnion of a MultiFuse used the physvol convention (turned the
+    wrong way).  The physvol angles of the inverse rotation are what Geant4
+    wants: -(angles of Rx*Ry*Rz = rot^-1) give Rz*Ry*Rx = rot.
+    PolarArrayExporter already wrote its nodes this way.
+    """
+    exportRotation(name, xml, rot.inverted(), invertRotation=True)
 
 
 def processPlacement(name, xml, placement):
@@ -1130,9 +1150,12 @@ class SurfaceManager:
             print(f"returning name of {dictKey} from Assembly dictionary")
             entry = AssemblyDict[dictKey]
             return entry.getPVname(obj, idx)
-        else:
-            print("No Parent")
-
+        # the name parentObj's physvol was written with - inside an assembly
+        # that is Geant4's imprint name (av_W_impr_X_name_pv_N), not PV_name
+        names = _placedPVnames.get(parentObj)
+        if names:
+            return names[0]
+        print("No Parent")
         return NameManager.getPhysvolName(parentObj)
 
     @staticmethod
@@ -1350,6 +1373,25 @@ class SurfaceManager:
                         obj2,
                         candSet2,
                     )
+        SurfaceManager.dropDanglingBorderSurfaces()
+
+    @staticmethod
+    def dropDanglingBorderSurfaces():
+        """Geant4 aborts on a <bordersurface> whose physvolref is not a
+        physvol in the file (e.g. a surface between volumes that are not
+        exported because an object above them has exportFlag False).  Leave
+        such surfaces out, with a warning in the .gdml.log."""
+        pvNames = {pv.get("name") for pv in structure.iter("physvol")
+                   if pv.get("name")}
+        for bs in list(structure.findall("bordersurface")):
+            missing = [r.get("ref") for r in bs.findall("physvolref")
+                       if r.get("ref") not in pvNames]
+            if missing:
+                GDMLLog.warning(
+                    f"border surface {bs.get('name')} left out: physvol "
+                    f"{', '.join(missing)} is not in the export (volume not "
+                    f"exported, e.g. exportFlag False)")
+                structure.remove(bs)
 
 
 def printListObj(name, listArg):
@@ -2811,6 +2853,7 @@ def _viewObject(obj):
         return None
 
 
+_placedPVnames = {}    # object -> physvol names it was written with (this export)
 _savedViewCache = {}   # .FCStd path -> (mtime, {object name: {property: value}})
 _useSavedViewData = True   # exportDocument(viewData=False) turns it off
 
@@ -3150,6 +3193,7 @@ def _beginExport(first):
     GDMLShared.invalidateDefineIndex()
     GDMLShared.invalidateGdmlInfoIndex()
     _savedViewCache.clear()
+    _placedPVnames.clear()
     buildDocTree(first)
     print(f"Export tree for {first.Label} "
           f"({'document model' if _useModelTree() else 'GUI tree'}):")
@@ -3855,6 +3899,28 @@ def _export(first, filepath):
     elif fileExt == ".GEMC":
         exportGEMC(first, path, True)
 
+def _isPartFeature(obj):
+    try:
+        return obj.isDerivedFrom("Part::Feature")
+    except Exception:
+        return False
+
+
+def _isTessellatableFeature(obj):
+    """A Part feature (Part::Feature, Part::MultiCommon, PartDesign::Body,
+    ...) whose shape holds at least one solid - exported tessellated when
+    there is no exporter for its type.  Not App::Part / links / 2D objects."""
+    if not _isPartFeature(obj) or obj.TypeId in SolidExporter.solidExporters:
+        return False
+    try:
+        if obj.isDerivedFrom("Part::Part2DObject"):
+            return False
+        shape = obj.Shape
+        return (not shape.isNull()) and len(shape.Solids) > 0
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------------------
 #  Export without the GUI (scripts, macros, freecadcmd)
 # ---------------------------------------------------------------------------
@@ -3985,6 +4051,7 @@ class SolidExporter:
         "GDMLXtru": "GDMLXtruExporter",
         "Mesh::Feature": "GDMLMeshExporter",
         "Part::MultiFuse": "MultiFuseExporter",
+        "Part::MultiCommon": "MultiCommonExporter",
         "Part::Extrusion": "ExtrusionExporter",
         "Part::Revolution": "RevolutionExporter",
         "Part::Box": "BoxExporter",
@@ -4036,7 +4103,8 @@ class SolidExporter:
         else:
             # Munther REVIEW
             #return obj1.TypeId in SolidExporter.solidExporters
-            return obj.TypeId in SolidExporter.solidExporters
+            return (obj.TypeId in SolidExporter.solidExporters
+                    or _isTessellatableFeature(obj))
 
 
 
@@ -4081,8 +4149,18 @@ class SolidExporter:
                                                    # we need to pass through all the specialized exporters
                                                    # before we fall back to tessellation
             return AutoTessellateExporter(obj)
+        elif _isTessellatableFeature(obj):
+            # a Part feature with no exporter of its own (a plain Part::Feature
+            # from STEP/IGES, a PartDesign Body, ...) used
+            # to be dropped silently; export its solid tessellated
+            GDMLLog.info(f"{obj.Label} ({obj.TypeId}) exported as a "
+                         "tessellated solid")
+            return AutoTessellateExporter(obj)
         else:
             print(f"{obj.Label} does not have a Solid Exporter")
+            if _isPartFeature(obj):
+                GDMLLog.warning(f"{obj.Label} ({obj.TypeId}) not exported: "
+                                "it has no solid")
             return None
 
     def __init__(self, obj):
@@ -4198,9 +4276,7 @@ class CloneExporter(SolidExporter):
             ET.SubElement(nodeXML, "solid", {"ref": volRef})
             exportPosition(nodeName, nodeXML, exporter.position())
             rot = FreeCAD.Rotation(exporter.rotation())
-            # for reasons that I don't understand, in booleans and multiunions
-            # angle is NOT reversed, so undo reversal of exportRotation
-            exportRotation(nodeName, nodeXML, rot, invertRotation=False)
+            exportSolidRotation(nodeName, nodeXML, rot)
 
         self._exportScaled()
 
@@ -4526,9 +4602,7 @@ class BooleanExporter(SolidExporter):
                 pos = (xexpr, yexpr, zexpr)
 
             exportPosition(toolObj.Name, boolXML, pos)
-            # For booleans, gdml want actual rotation, not reverse
-            # processRotation export negative of rotation angle(s)
-            exportRotation(toolObj.Name, boolXML, rot, invertRotation=False)
+            exportSolidRotation(toolObj.Name, boolXML, rot)
         self._exportScaled()
 
 
@@ -5251,10 +5325,71 @@ class MultiFuseExporter(SolidExporter):
                 multUnion, "multiUnionNode", {"name": "node-" + str(num)}
             )
             ET.SubElement(node, "solid", {"ref": exp.name()})
-            processPlacement(exp.name(), node, exp.placement())
+            exportPosition(exp.name(), node, exp.placement().Base)
+            exportSolidRotation(exp.name(), node, exp.placement().Rotation)
             num += 1
 
         GDMLShared.trace("Return MultiFuse")
+        self._exportScaled()
+
+
+class MultiCommonExporter(SolidExporter):
+    """Part::MultiCommon - the common volume of all its Shapes - as a chain
+    of <intersection>s: ((s0 * s1) * s2) * ...  Each later shape is placed
+    relative to the first, as BooleanExporter places a Tool, and the result
+    has the first shape's frame.  (It had no exporter, so the volume was
+    left out: MultiCommon test, 60 % of the FreeCAD volume missing.)"""
+
+    def __init__(self, obj):
+        super().__init__(obj)
+        self.shapeExporters = []
+        for shape in obj.Shapes:
+            exporter = SolidExporter.getExporter(shape)
+            if exporter is None:
+                GDMLLog.warning(f"{obj.Label}: {shape.Label} has no exporter - left out of the common")
+                continue
+            self.shapeExporters.append(exporter)
+        if self.shapeExporters:
+            self._placement = obj.Placement * self.shapeExporters[0].placement()
+        else:
+            self._placement = obj.Placement
+
+    def position(self):
+        return self._placement.Base
+
+    def rotation(self):
+        return self._placement.Rotation
+
+    def placement(self):
+        return self._placement
+
+    def export(self):
+        if self.exported():
+            return
+        super().export()
+        exporters = self.shapeExporters
+        if not exporters:
+            GDMLLog.error(f"{self.obj.Label}: no shape to export")
+            return
+        for exporter in exporters:
+            exporter.export()
+        if len(exporters) == 1:
+            # one shape: the common is the shape itself
+            self._name = exporters[0].name()
+            return
+        placementFirst = exporters[0].placement()
+        invFirst = invPlacement(placementFirst)
+        firstRef = exporters[0].name()
+        for i, exporter in enumerate(exporters[1:], start=1):
+            last = i == len(exporters) - 1
+            solidName = self.name() if last else f"{self.name()}_{i}"
+            boolXML = ET.SubElement(solids, "intersection", {"name": solidName})
+            ET.SubElement(boolXML, "first", {"ref": firstRef})
+            ET.SubElement(boolXML, "second", {"ref": exporter.name()})
+            rel = invFirst * exporter.placement()
+            exportPosition(exporter.obj.Name, boolXML, rel.Base)
+            exportSolidRotation(exporter.obj.Name, boolXML, rel.Rotation)
+            firstRef = solidName
         self._exportScaled()
 
 
@@ -5305,7 +5440,7 @@ class OrthoArrayExporter(SolidExporter):
                 },
             )
             if baseRotation.Angle != 0:
-                exportRotation(self.name(), nodeXML, baseRotation, invertRotation=False)
+                exportSolidRotation(self.name(), nodeXML, baseRotation)
 
         self._exportScaled()
 
@@ -5392,7 +5527,7 @@ class PathArrayExporter(SolidExporter):
             )
             ET.SubElement(nodeXML, "solid", {"ref": volRef})
             exportPosition(nodeName, nodeXML, pos)
-            exportRotation(nodeName, nodeXML, rot)
+            exportSolidRotation(nodeName, nodeXML, rot)
         self._exportScaled()
 
 
@@ -5525,6 +5660,64 @@ class ClosedCurve:
         return circle
 
 
+def _keepVolume():
+    """Preference: move the vertices of a discretised curve so the polygon
+    keeps the area under the curve (default on)."""
+    params = FreeCAD.ParamGet("User parameter:BaseApp/Preferences/Mod/GDML")
+    return params.GetBool("discretiseKeepVolume", True)
+
+
+def _curvePointNear(edge, p):
+    """Point of edge's curve nearest p."""
+    try:
+        curve = edge.Curve
+        return curve.value(curve.parameter(p))
+    except Exception:
+        return edge.distToShape(Part.Vertex(p))[1][0][0]
+
+
+def _volumeKeepingPoints(edge, pts):
+    """Vertices for the polygon that replaces a curved edge in an xtru or a
+    genericPolycone.
+
+    edge.discretize() puts every vertex on the curve, so each chord cuts off
+    the segment between it and the curve: about 2/3 x chord x sagitta, always
+    on the same side.  With the default 0.5 % deviation that is 1-3 % of the
+    area of a curved profile (extrudeLimitation-1: -1.4 %, extrudedParabola-2:
+    +2.7 % volume against FreeCAD).  Each interior vertex is moved by a third
+    of the bulge vectors (chord midpoint to curve) of its two chords, which
+    puts the lost segments back; the error drops to about 0.02 % with the
+    same number of vertices.  The end vertices stay where they are, so the
+    polygon still joins the neighbouring edges, and two solids that share a
+    curve still share its polygon.  Vertices can then lie up to 2/3 of the
+    deflection outside the curve.  Preference discretiseKeepVolume (default
+    True) turns this off.
+    """
+    if len(pts) < 2 or not _keepVolume():
+        return pts
+    closed = (pts[0] - pts[-1]).Length < 1e-9
+    mids = [(pts[k] + pts[k + 1]) * 0.5 for k in range(len(pts) - 1)]
+    bulge = [_curvePointNear(edge, m) - m for m in mids]
+    n = len(pts)
+    if closed:
+        u = n - 1          # pts[-1] repeats pts[0]
+        out = [pts[i] + (bulge[i - 1] + bulge[i % u]) * (1.0 / 3.0) for i in range(u)]
+        return out + [out[0]]
+    if n == 2:
+        # one chord: add a vertex that makes the triangle's area the segment's
+        return [pts[0], mids[0] + bulge[0] * (4.0 / 3.0), pts[1]]
+    out = [pts[0]]
+    for i in range(1, n - 1):
+        w = (bulge[i - 1] + bulge[i]) * (1.0 / 3.0)
+        if i == 1:            # the fixed end vertex can not take its share
+            w = w + bulge[0] * (1.0 / 3.0)
+        if i == n - 2:
+            w = w + bulge[n - 2] * (1.0 / 3.0)
+        out.append(pts[i] + w)
+    out.append(pts[-1])
+    return out
+
+
 class RevolvedClosedCurve(ClosedCurve):
     def __init__(self, name, edgelist, angle, axis):
         super().__init__(name, edgelist)
@@ -5542,7 +5735,7 @@ class RevolvedClosedCurve(ClosedCurve):
         deflection = Deviation * radialExtent(self.edgeList)
         print(f"Deflection = {deflection}")
         edge = self.edgeList[0]
-        return edge.discretize(Deflection=deflection)
+        return _volumeKeepingPoints(edge, edge.discretize(Deflection=deflection))
 
 
 class RevolvedCircle(RevolvedClosedCurve):
@@ -5998,7 +6191,7 @@ class ExtrudedClosedCurve(ClosedCurve):
         edge = self.edgeList[0]
         deflection = Deviation * _geomBoundBox(edge).DiagonalLength
         print(f"Deflection = {deflection}")
-        return edge.discretize(Deflection=deflection)
+        return _volumeKeepingPoints(edge, edge.discretize(Deflection=deflection))
 
 
 class ExtrudedCircle(ExtrudedClosedCurve):
