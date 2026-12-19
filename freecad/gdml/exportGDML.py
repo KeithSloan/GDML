@@ -36,12 +36,11 @@ from sys import breakpointhook
 import FreeCAD, os, Part, math
 import Sketcher
 import FreeCAD as App
-import FreeCADGui
-from PySide import QtGui
+# No FreeCADGui / PySide import here: the exporter must also run without the
+# GUI (freecadcmd, scripts).  The few GUI-only bits import them locally.
 
 from FreeCAD import Vector
 
-import random
 import re
 from .GDMLObjects import GDMLcommon, GDMLBox, GDMLTube
 
@@ -915,15 +914,18 @@ def addVolRef(volxml, volName, obj, solidName=None):
     params = FreeCAD.ParamGet("User parameter:BaseApp/Preferences/Mod/GDML")
     addColor = params.GetBool('exportColors', True)
 
+    # The colour lives on the view provider.  Use it whenever there is one
+    # (GUI, or freecadcmd after FreeCADGui.setupWithoutGUI()), not only when
+    # FreeCAD.GuiUp, so a headless export of a saved document matches the GUI.
+    vo = _viewObject(obj)
     if (
         addColor is True
-        and FreeCAD.GuiUp
-        and hasattr(obj, "ViewObject")
-        and hasattr(obj.ViewObject, "ShapeColor")
+        and vo is not None
+        and hasattr(vo, "ShapeColor")
         and volName != WorldVOL
     ):
-        c = obj.ViewObject.ShapeColor
-        colour = (c[0], c[1], c[2], obj.ViewObject.Transparency/100)
+        c = vo.ShapeColor
+        colour = (c[0], c[1], c[2], vo.Transparency/100)
         colStr = "#" + "".join("{:02x}".format(round(v * 255)) for v in colour)
         ET.SubElement(
             volxml, "auxiliary", {"auxtype": "Color", "auxvalue": colStr}
@@ -2118,7 +2120,6 @@ def getMaterial(obj):
     # Temporary fix until the SetMaterials works
     # Somehow (now Feb 20) if a new gdml object is added
     # the default material is Geant4, and SetMaterials fails to change it
-    from .GDMLMaterials import getMaterialsList
     global usedGeant4Materials
 
     GDMLShared.trace("get Material : " + obj.Label)
@@ -2788,17 +2789,180 @@ def createWorldVol(volName):
     return worldVol
 
 
-def buildDocTree():
+# --- _EXPORT_RERUN_ ----------------------------------------------------------
+# Every export must start from the same state as the first export after a
+# FreeCAD restart, and must not need the GUI.  Before 2.3:
+#  * AutoTessellateExporter.shapesDict was never cleared, so a second export
+#    (Fillet/Chamfer/Loft/Sweep/other FeaturePython solids) found every shape
+#    "already exported", wrote no <tessellated> for it and left the volume's
+#    <solidref> pointing at a solid that is not in the file;
+#  * the tree root came from FreeCADGui.Selection, not from the world passed
+#    in, and .xml/GEMC exports reused the previous export's tree and names;
+#  * the gdmlInfo row index survived between exports (stale after the sheet
+#    was edited, or after reopening another file with the same name).
+# _beginExport() resets all of it; buildDocTree() takes the world explicitly.
+# ---------------------------------------------------------------------------
+
+def _viewObject(obj):
+    """obj's view provider, or None when FreeCAD runs without its GUI."""
+    try:
+        return getattr(obj, "ViewObject", None)
+    except Exception:
+        return None
+
+
+def _useModelTree():
+    """True when the export tree is worked out from the document alone,
+    instead of from the view providers' claimChildren().  Always so without
+    the GUI; set GDML_MODEL_TREE=1 to do the same in the GUI (to compare)."""
+    if os.environ.get("GDML_MODEL_TREE", "") not in ("", "0"):
+        return True
+    return not FreeCAD.GuiUp
+
+
+def _partDeviation():
+    """Part workbench defaults a new view provider gets for Deviation (%) and
+    AngularDeflection (deg) - used when an object has no view provider."""
+    p = FreeCAD.ParamGet("User parameter:BaseApp/Preferences/Mod/Part")
+    return p.GetFloat("MeshDeviation", 0.2), p.GetFloat("MeshAngularDeflection", 28.5)
+
+
+def _isDocObject(v):
+    try:
+        return isinstance(v, FreeCAD.DocumentObject)
+    except Exception:
+        return hasattr(v, "TypeId") and hasattr(v, "Document") and hasattr(v, "Name")
+
+
+def _docObjects(value):
+    """Document objects in a Link / LinkList / LinkSub / LinkSubList value."""
+    out = []
+    if _isDocObject(value):
+        out.append(value)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            out.extend(_docObjects(v))
+    return out
+
+
+def _hasExtension(obj, ext):
+    try:
+        return obj.hasExtension(ext)
+    except Exception:
+        return False
+
+
+# Link properties through which a feature consumes other objects.  The GUI
+# tree shows those objects under the feature (its claimChildren()):
+# Part::Boolean Base/Tool, MultiFuse/MultiCommon Shapes, Mirroring/Revolution/
+# Offset Source, Extrusion/Fillet/Chamfer Base, Loft Sections, Sweep
+# Sections/Spine, Compound Links, Draft objects and arrays Base/Components.
+# Not "Objects": a Draft clone's view provider does not claim what it
+# clones.  Only properties whose type is a link are looked at.
+_CLAIM_PROPS = ("Base", "Tool", "Shapes", "Source", "Components",
+                "Links", "Sections", "Spine")
+
+
+def _featureChildren(obj):
+    kids = []
+    if _hasExtension(obj, "App::GroupExtension"):
+        # plain groups, GDML polycone/polyhedra zplanes (GroupExtensionPython)
+        kids.extend(o for o in (getattr(obj, "Group", []) or []) if o is not None)
+    props = getattr(obj, "PropertiesList", [])
+    for prop in _CLAIM_PROPS:
+        if prop not in props:
+            continue
+        try:
+            if "Link" not in obj.getTypeIdOfProperty(prop):
+                continue
+            kids.extend(_docObjects(getattr(obj, prop)))
+        except Exception:
+            continue
+    seen = set()
+    out = []
+    for k in kids:
+        if k not in seen:
+            seen.add(k)
+            out.append(k)
+    return out
+
+
+def _linkChildren(link, _depth=0):
+    # mirrors Gui::ViewProviderLink::claimChildren()
+    linked = getattr(link, "LinkedObject", None)
+    hasSubName = False
+    if isinstance(linked, (list, tuple)):          # (object, subname)
+        hasSubName = len(linked) > 1 and bool(linked[1])
+        linked = linked[0] if linked else None
+    claim = bool(getattr(link, "LinkClaimChild", False)) and linked is not None
+    count = getattr(link, "ElementCount", 0) or 0
+    if count and not getattr(link, "ShowElement", True):
+        return [linked] if claim else []
+    elements = list(getattr(link, "ElementList", []) or [])
+    plainGroup = (linked is not None
+                  and _hasExtension(linked, "App::GroupExtension")
+                  and not _hasExtension(linked, "App::GeoFeatureGroupExtension"))
+    if elements or plainGroup:
+        return ([linked] if count and claim else []) + elements
+    if hasSubName or linked is None:
+        return []
+    # a plain link shows the linked object's children under it
+    kids = _modelChildren(linked, _depth + 1)
+    return ([linked] + kids) if claim else kids
+
+
+_modelChildCache = None   # {obj: children} while buildDocTree() runs
+
+
+def _modelChildren(obj, _depth=0):
+    """What obj.ViewObject.claimChildren() gives in the GUI tree, worked out
+    from the document alone (there are no view providers without the GUI).
+    App::Part: its Group minus the objects its members consume (Base/Tool of
+    a boolean, ...), in Group order - as ViewProviderGeoFeatureGroupExtension
+    does.  Other objects: see _featureChildren / _linkChildren."""
+    if obj is None or _depth > 50:
+        return []
+    cache = _modelChildCache
+    if cache is not None and obj in cache:
+        return cache[obj]   # links to links to ... would otherwise multiply
+    if obj.TypeId == "App::Link" or _hasExtension(obj, "App::LinkBaseExtension"):
+        kids = _linkChildren(obj, _depth)
+    elif _hasExtension(obj, "App::GeoFeatureGroupExtension"):
+        members = [o for o in (getattr(obj, "Group", []) or []) if o is not None]
+        claimed = set()
+        for m in members:
+            if _hasExtension(m, "App::GeoFeatureGroupExtension"):
+                continue  # a sub-volume keeps its own children
+            if m.TypeId == "App::Link" or _hasExtension(m, "App::LinkBaseExtension"):
+                claimed.update(_linkChildren(m, _depth + 1))
+            else:
+                claimed.update(_featureChildren(m))
+        kids = [m for m in members if m not in claimed]
+    else:
+        kids = _featureChildren(obj)
+    if cache is not None:
+        cache[obj] = kids
+    return kids
+
+
+def buildDocTree(worldObj=None):
     # _MODEL_DOCTREE_ : build childObjects from the document model, not the GUI
     # tree widget's selection.  claimChildren() is what populates the model tree
     # (including boolean Base/Tool and App::Part groups); walking it here makes
     # the export self-contained and re-runnable (the old code scraped
     # QTreeWidget.selectedItems(), which is empty/stale on a re-run).
+    # worldObj: the App::Part being exported.  Pass it - the GUI selection is
+    # only a fallback for old callers, and does not exist without the GUI.
+    # Without the GUI (or with GDML_MODEL_TREE=1) the children come from
+    # _modelChildren(), which reproduces claimChildren() from the document.
     global childObjects
     childObjects = {}  # dictionary of list of child objects for each object
     skippedTypes = ["App::Origin", "Sketcher::SketchObject", "Part::Compound"]
+    modelTree = _useModelTree()
 
     def childrenOf(obj):
+        if modelTree:
+            return _modelChildren(obj)
         kids = []
         try:
             vo = getattr(obj, "ViewObject", None)
@@ -2820,12 +2984,49 @@ def buildDocTree():
             childObjects[obj].append(child)
             addDaughters(child)
 
-    # world volume is the App::Part selected for export
-    sel = FreeCADGui.Selection.getSelection()
-    worldObj = sel[0] if sel else None
+    if worldObj is None and FreeCAD.GuiUp:
+        import FreeCADGui
+        sel = FreeCADGui.Selection.getSelection()
+        worldObj = sel[0] if sel else None
     if worldObj is None:
         return
-    addDaughters(worldObj)
+    global _modelChildCache
+    _modelChildCache = {} if modelTree else None
+    try:
+        addDaughters(worldObj)
+    finally:
+        _modelChildCache = None
+
+
+def _beginExport(first):
+    """Reset all module and class state an export uses, then build the tree
+    for the world volume `first`.  Called at the start of every export, so
+    the second export in a session gives the same file as the first."""
+    from .AssemblyHelper import AssemblyHelper
+    global AssemblyDict, usedGeant4Materials, usedReactorMaterials
+    global physVolStack, refPlacement
+
+    NameManager.init()
+    SolidExporter.init()
+    AutoTessellateExporter.shapesDict = {}
+    AssemblyHelper.maxWww = 0
+    AssemblyDict = {}
+    usedGeant4Materials = set()
+    usedReactorMaterials = set()
+    physVolStack = []
+    refPlacement = {}
+    # row indexes of the 'defines' and 'gdmlInfo' sheets: rebuild once per
+    # export from the document being exported (cheap, O(rows))
+    GDMLShared.invalidateDefineIndex()
+    GDMLShared.invalidateGdmlInfoIndex()
+    buildDocTree(first)
+    print(f"Export tree for {first.Label} "
+          f"({'document model' if _useModelTree() else 'GUI tree'}):")
+    for obj in childObjects:
+        s = ""
+        for child in childObjects[obj]:
+            s += child.Label + ", "
+        print(f"{obj.Label} [{s}]")
 
 
 def isContainer(obj):
@@ -3120,25 +3321,15 @@ def exportGDMLstructure(dirPath, fileName):
 def exportGDML(first, filepath, fileExt):
     from . import GDMLShared
     from sys import platform
-    from .AssemblyHelper import AssemblyHelper
 
     global zOrder
-    global AssemblyDict
-    AssemblyDict = {}
-    AssemblyHelper.maxWww = 0
-
-    global usedGeant4Materials
-    usedGeant4Materials = set()
-
-    global usedReactorMaterials
-    usedReactorMaterials = set()
-
-    global physVolStack
-    physVolStack = []
+    # every export starts from a clean state (names, exported solids,
+    # tessellation cache, assemblies, materials, tree) - see _beginExport
+    _beginExport(first)
 
     # GDMLShared.setTrace(True)
     GDMLShared.trace("exportGDML")
-    print(f"====> Start GDML Export 2.2 "
+    print(f"====> Start GDML Export 2.3 "
           f"(workbench {GDMLShared.workbenchVersion()})")
     branch = get_active_branch_name()
     print(f"branch: {branch}")
@@ -3212,20 +3403,8 @@ def exportGDML(first, filepath, fileExt):
 
 
 def exportGDMLworld(first, filepath, fileExt):
-    # global childObjects
-    # childObjects = {}  # dictionary of list of child objects for each object
-    # buildDocTree now creates global childObjects 
-
-    buildDocTree()  # creates global childObjects
-    NameManager.init()
-    SolidExporter.init()
-
-    # for debugging doc tree
-    for obj in childObjects:
-        s = ""
-        for child in childObjects[obj]:
-            s += child.Label + ", "
-        print(f"{obj.Label} [{s}]")
+    # exportGDML() resets the export state and builds the tree (childObjects)
+    # for `first` itself, so this works the same on every call
 
     if filepath.lower().endswith(".gdml"):
         # GDML Export
@@ -3235,11 +3414,18 @@ def exportGDMLworld(first, filepath, fileExt):
 
         vCount, lcount, gCount = countGDMLObj(first)
         if gCount > 1:
-            from .GDMLQtDialogs import showInvalidWorldVol
+            msg = (f"Invalid world volume {first.Label}: it must contain "
+                   "only one GDML object - nothing exported")
+            if FreeCAD.GuiUp:
+                from .GDMLQtDialogs import showInvalidWorldVol
 
-            showInvalidWorldVol()
+                showInvalidWorldVol()
+            GDMLLog.error(msg)
+            return False
         else:
             exportGDML(first, filepath, fileExt)
+            return True
+    return False
 
 
 def hexInt(f):
@@ -3334,9 +3520,10 @@ def scanForStl(first, gxml, path, flag):
             # Set Defaults
             colHex = "ff0000"
             mat = "G4Si"
-            if FreeCAD.GuiUp and hasattr(first, "ViewObject") and hasattr(first.ViewObject, "ShapeColor"):
+            vo = _viewObject(first)
+            if vo is not None and hasattr(vo, "ShapeColor"):
                 # print(dir(first))
-                col = first.ViewObject.ShapeColor
+                col = vo.ShapeColor
                 colHex = hexInt(col[0]) + hexInt(col[1]) + hexInt(col[2])
                 print("===> Colour " + str(col) + " " + colHex)
                 mat = lookupColour(col)
@@ -3435,6 +3622,7 @@ def exportGEMC(first, path, flag):
     checkDirectory(cadPath)
     # Create gcard
     create_gcard(path, flag)
+    _beginExport(first)  # scanForStl walks the tree (childObjects)
     exportGXML(first, cadPath, flag)
     if flag is True:
         print("Create GDML directory")
@@ -3459,6 +3647,25 @@ def export(exportList, filepath):
     first = exportList[0]
     print(f"Export Volume: {first.Label}")
 
+    # Materials, defines, gdmlInfo and opticals are read from
+    # FreeCAD.ActiveDocument; make that the document being exported (scripts
+    # and freecadcmd can export a document that is not the active one).
+    prevDoc = FreeCAD.ActiveDocument
+    doc = getattr(first, "Document", None)
+    switched = doc is not None and prevDoc is not doc
+    if switched:
+        FreeCAD.setActiveDocument(doc.Name)
+    try:
+        return _export(first, filepath)
+    finally:
+        if switched and prevDoc is not None:
+            try:
+                FreeCAD.setActiveDocument(prevDoc.Name)
+            except Exception:
+                pass
+
+
+def _export(first, filepath):
     import os
 
     path, fileExt = os.path.splitext(filepath)
@@ -3475,7 +3682,7 @@ def export(exportList, filepath):
             from . import GDMLLog
             logPath = GDMLLog.start(filepath)
             try:
-                exportGDMLworld(first, filepath, fileExt)
+                return exportGDMLworld(first, filepath, fileExt)
             finally:
                 GDMLLog.stop()
                 if logPath is not None:
@@ -3486,11 +3693,16 @@ def export(exportList, filepath):
 
         else:
             print("Needs to be a Part for export")
-            from PySide import QtGui
+            if FreeCAD.GuiUp:
+                from PySide import QtGui
 
-            QtGui.QMessageBox.critical(
-                None, "Need to select a Part for export", "Need to select Part of GDML Volume to be exported \n\n Press OK to return"
-            )
+                QtGui.QMessageBox.critical(
+                    None, "Need to select a Part for export", "Need to select Part of GDML Volume to be exported \n\n Press OK to return"
+                )
+            else:
+                GDMLLog.error(f"{first.Label} is a {first.TypeId}, not the "
+                              "App::Part of a GDML volume - nothing exported")
+            return False
         # profiler.disable()
         # stats = pstats.Stats(profiler).sort_stats('cumtime')
         # stats.print_stats()
@@ -3511,6 +3723,100 @@ def export(exportList, filepath):
 
     elif fileExt == ".GEMC":
         exportGEMC(first, path, True)
+
+# ---------------------------------------------------------------------------
+#  Export without the GUI (scripts, macros, freecadcmd)
+# ---------------------------------------------------------------------------
+
+def findWorld(doc, world=None):
+    """The GDML world volume of doc: the App::Part labelled or named `world`,
+    or, when world is None, the document's only root App::Part."""
+    if world is not None and not isinstance(world, str):
+        return world
+    if world is not None:
+        found = [o for o in doc.Objects
+                 if o.TypeId == "App::Part" and world in (o.Label, o.Name)]
+        if not found:
+            raise ValueError(f"{doc.Name}: no App::Part labelled or named '{world}'")
+        return found[0]
+    roots = [o for o in doc.RootObjects if o.TypeId == "App::Part"]
+    if len(roots) != 1:
+        labels = ", ".join(o.Label for o in roots) or "none"
+        raise ValueError(f"{doc.Name}: expected one root App::Part (the world "
+                         f"volume), found {len(roots)} ({labels}) - say which")
+    return roots[0]
+
+
+def exportWorld(world, filepath):
+    """Export the GDML volume `world` (an App::Part, normally the world
+    volume) and everything in it to filepath: .gdml, .GDML (a directory of
+    per-section files) or .xml (solids and structure).
+
+    Does not use the GUI selection and works without the GUI.  Each call
+    starts from a clean state, so repeated exports in one session give the
+    same file.  Returns the path written; raises ValueError for bad arguments
+    and RuntimeError if the exporter refused (details in <file>.gdml.log)."""
+    filepath = os.path.abspath(os.path.expanduser(str(filepath)))
+    if getattr(world, "TypeId", None) != "App::Part":
+        raise ValueError("world must be the App::Part of a GDML volume, got "
+                         f"{getattr(world, 'TypeId', type(world).__name__)}")
+    base, ext = os.path.splitext(filepath)
+    if ext.lower() not in (".gdml", ".xml"):
+        raise ValueError(f"{filepath}: extension must be .gdml, .GDML or .xml")
+    if ext == ".GDML":
+        name = os.path.basename(base)
+        target = os.path.join(base, name + ".gdml")
+    else:
+        target = filepath
+    ok = export([world], filepath)
+    if ok is False or not os.path.isfile(target):
+        raise RuntimeError(f"GDML export of {world.Label} did not write "
+                           f"{target} - see the Report view / "
+                           f"{os.path.basename(filepath)}.log")
+    return target
+
+
+def exportDocument(docPath, filepath, world=None, viewData=True, close=True):
+    """Open a saved FreeCAD document and export its world volume - for
+    freecadcmd and scripts:
+
+        from freecad.gdml.exportGDML import exportDocument
+        exportDocument("/path/in.FCStd", "/path/out.gdml")
+
+    (CommandLine/fcstd2gdml.py wraps this for the command line.)
+
+    world: label or name of the App::Part to export; default the document's
+    only root App::Part.  viewData: without the GUI, first call
+    FreeCADGui.setupWithoutGUI() so the view data saved in the file (shape
+    colours, mesh deviation) is loaded and used as a GUI export would;
+    otherwise colours are not exported and Part defaults are used for
+    deviation.  The document is not recomputed (as when opened in the GUI)
+    and is closed afterwards if this call opened it.  Returns the path
+    written."""
+    docPath = os.path.realpath(os.path.expanduser(str(docPath)))
+    if not os.path.isfile(docPath):
+        raise ValueError(f"{docPath}: no such file")
+    if viewData and not FreeCAD.GuiUp:
+        try:
+            import FreeCADGui
+
+            FreeCADGui.setupWithoutGUI()
+        except Exception as e:
+            print(f"GDML export: no view data (colours) - {e}")
+    doc = None
+    for d in FreeCAD.listDocuments().values():
+        if d.FileName and os.path.realpath(d.FileName) == docPath:
+            doc = d
+            break
+    opened = doc is None
+    if opened:
+        doc = FreeCAD.openDocument(docPath)
+    try:
+        return exportWorld(findWorld(doc, world), filepath)
+    finally:
+        if opened and close:
+            FreeCAD.closeDocument(doc.Name)
+
 
 #
 # -------------------------------------------------------------------------------------------------------
@@ -5383,10 +5689,12 @@ class RevolutionExporter(SolidExporter):
         revolveCenter = revolveObj.Base
 
         # Fractional deviation
-        if FreeCAD.GuiUp and hasattr(revolveObj, "ViewObject"):
-            Deviation = revolveObj.ViewObject.Deviation / 100.0
+        vo = _viewObject(revolveObj)
+        if vo is not None and hasattr(vo, "Deviation"):
+            Deviation = vo.Deviation / 100.0
         else:
-            Deviation = 0.001  # FreeCAD default fractional deviation
+            # no view provider (no GUI): the Part default a new one would get
+            Deviation = _partDeviation()[0] / 100.0
 
         # rotation to take revolve direction to z -axis
         rot_dir_to_z = FreeCAD.Rotation(axis, Vector(0, 0, 1))
@@ -6156,10 +6464,12 @@ class ExtrusionExporter(SolidExporter):
         super().__init__(extrudeObj)
         self.sketchObj = extrudeObj.Base
         self.lastName = self.obj.Label  # initial name: might be modified later
-        if FreeCAD.GuiUp and hasattr(self.obj, "ViewObject"):
-            Deviation = self.obj.ViewObject.Deviation / 100.0
+        vo = _viewObject(self.obj)
+        if vo is not None and hasattr(vo, "Deviation"):
+            Deviation = vo.Deviation / 100.0
         else:
-            Deviation = 0.001  # FreeCAD default fractional deviation
+            # no view provider (no GUI): the Part default a new one would get
+            Deviation = _partDeviation()[0] / 100.0
         # generate the positions that get computed during export
         self.export(doExport=False)
 
@@ -6378,13 +6688,14 @@ class AutoTessellateExporter(SolidExporter):
         else:
             AutoTessellateExporter.shapesDict[shape] = self.name()
 
-        if FreeCAD.GuiUp and hasattr(self.obj, "ViewObject"):
-            viewObject = self.obj.ViewObject
+        viewObject = _viewObject(self.obj)
+        if viewObject is not None and hasattr(viewObject, "Deviation"):
             deflection = viewObject.Deviation
             angularDeflection = math.radians(viewObject.AngularDeflection)
         else:
-            deflection = 0.1        # sensible default: 0.1 mm linear deflection
-            angularDeflection = math.radians(28.5)  # FreeCAD default angular deflection
+            # no view provider (no GUI): the Part defaults a new one would get
+            deflection, angDeg = _partDeviation()
+            angularDeflection = math.radians(angDeg)
         mesh = MeshPart.meshFromShape(Shape=shape, LinearDeflection=deflection,
                                       AngularDeflection=angularDeflection, Relative=False)
 
@@ -6457,7 +6768,7 @@ class AutoTessellateExporter(SolidExporter):
         # I am not sure which is faster, moment of inertial calculation or volume calculation
         # I Shape.Volume is calculated in C it is probably faster than CM and should be done first
         # But I don't know for sure
-        if (shp1.Volume - shp2.Volume) > 1e-6:
+        if abs(shp1.Volume - shp2.Volume) > 1e-6:
             return False
 
         # Test 4, same moments of inertia
@@ -6478,16 +6789,13 @@ class AutoTessellateExporter(SolidExporter):
         # small
 
         # Test 4
-        nsamples = int(len(verts1)/10) + 1
-        sampled = set()   # to avoid sampling same point twice we keep track of already sampled points
-        if nsamples >= len(pts1):
-            nsamples = len(pts1)
-
-        while len(sampled) < nsamples:
-            index = random.randint(0, nsamples-1)
+        # Evenly spaced sample (was random.randint, which made the result -
+        # and so the exported file - differ from run to run)
+        nsamples = min(int(len(verts1)/10) + 1, len(pts1))
+        step = max(1, len(pts1) // max(nsamples, 1))
+        for index in range(0, len(pts1), step):
             if (pts2[index]-pts1[index]).Length > 1e-04:
                 return False
-            sampled.add(index)
 
         return True
 

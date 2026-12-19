@@ -439,7 +439,7 @@ class SetBorderSurfaceFeature:
             return
         FreeCADGui.Selection.clearSelection()
         FreeCADGui.Selection.addSelection(worldObj)
-        buildDocTree()
+        buildDocTree(worldObj)
 
         surfaceObj = None
         partList = []

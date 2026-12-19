@@ -1067,11 +1067,8 @@ def designTree(doc=None):
 def exportGDML(filepath, doc=None, fit=True):
     """Write the design to a .gdml file and return its path.  fit=True
     first grows the world box (never shrinks it) so every volume fits.
-    Needs the FreeCAD GUI (the exporter walks the tree view)."""
-    import FreeCADGui
-
-    if not FreeCAD.GuiUp:
-        raise RuntimeError("GDML export needs FreeCAD running with its GUI")
+    Works with or without the GUI (freecadcmd) and leaves the selection
+    alone."""
     filepath = os.path.abspath(os.path.expanduser(filepath))
     if not filepath.lower().endswith(".gdml"):
         raise ValueError("filepath must end with .gdml")
@@ -1080,15 +1077,9 @@ def exportGDML(filepath, doc=None, fit=True):
         fitWorld(margin=1.1, growOnly=True, doc=doc)
     doc.recompute()
     world = getWorld(doc)
-    FreeCADGui.Selection.clearSelection()
-    FreeCADGui.Selection.addSelection(doc.Name, world.Name)
     from . import exportGDML as _exporter
 
-    _exporter.export([world], filepath)
-    if not os.path.isfile(filepath):
-        raise RuntimeError(f"export did not write {filepath}; see Report "
-                           "view / the .gdml.log file")
-    return filepath
+    return _exporter.exportWorld(world, filepath)
 
 
 def apiSummary():
