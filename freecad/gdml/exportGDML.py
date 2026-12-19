@@ -5638,11 +5638,23 @@ def sortEdgelistsByFaceArea(listoflists):
 
 
 # return maxRadialdistance - minRadialDistance
+def _geomBoundBox(shape):
+    """Bounding box from the geometry alone.  OpenCascade uses a shape's
+    display mesh when it has one (anything the GUI has drawn, e.g. a visible
+    sketch) and the curve's control points otherwise, so shape.BoundBox - and
+    the discretisation deflection built on it - depended on what was shown.
+    A copy without the mesh gives the same box in every session, GUI or not."""
+    try:
+        return shape.copy(True, False).BoundBox   # copyGeom, no copyMesh
+    except Exception:
+        return shape.BoundBox
+
+
 def radialExtent(edges, axis=Vector(0, 0, 1)):
     rmin = sys.float_info.max
     rmax = -sys.float_info.max
     for e in edges:
-        b = e.BoundBox
+        b = _geomBoundBox(e)
         for i in range(0, 8):  # loop over box boundaries
             v = b.getPoint(i)
             radialVector = v - v.dot(axis) * axis
@@ -5984,7 +5996,7 @@ class ExtrudedClosedCurve(ClosedCurve):
     def discretize(self):
         global Deviation
         edge = self.edgeList[0]
-        deflection = Deviation * edge.BoundBox.DiagonalLength
+        deflection = Deviation * _geomBoundBox(edge).DiagonalLength
         print(f"Deflection = {deflection}")
         return edge.discretize(Deflection=deflection)
 
