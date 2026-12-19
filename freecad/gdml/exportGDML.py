@@ -941,11 +941,19 @@ def addVolRef(volxml, volName, obj, solidName=None):
     # The colour lives on the view provider.  Use it whenever there is one,
     # not only when FreeCAD.GuiUp; without one, the colour saved in the
     # .FCStd (see _viewData), so a headless export matches the GUI.
+    # View providers with OverrideMaterial (links: Draft link arrays,
+    # App::Link; App::Part from 26.3) are left out: their ShapeAppearance is
+    # an override, not the shape's colour - what shows is the linked object's
+    # or the members' colours unless OverrideMaterial is set.  FreeCAD up to
+    # 26.3 gives a link no ShapeColor, so the GUI never wrote one, and later
+    # versions add one that would change the output.  The saved data
+    # (_readGuiDocument) carries OverrideMaterial too, so headless agrees.
     vo = _viewData(obj)
     if (
         addColor is True
         and vo is not None
         and hasattr(vo, "ShapeColor")
+        and not hasattr(vo, "OverrideMaterial")
         and volName != WorldVOL
     ):
         c = vo.ShapeColor
@@ -2914,7 +2922,8 @@ def _unpackColor(packed):
 def _readGuiDocument(path):
     """View-provider properties saved in an .FCStd's GuiDocument.xml:
     ShapeColor (from ShapeColor, or the first material of ShapeAppearance),
-    Transparency, Deviation, AngularDeflection - by object name."""
+    Transparency, Deviation, AngularDeflection, and OverrideMaterial (which
+    marks a link's view provider) - by object name."""
     import struct
     import zipfile
     import xml.etree.ElementTree as XET
@@ -2954,6 +2963,11 @@ def _readGuiDocument(path):
                         v = p.find("Float")
                         if v is not None:
                             d[pname] = float(v.get("value"))
+                    elif pname == "OverrideMaterial":
+                        # only link view providers have it: see addVolRef
+                        v = p.find("Bool")
+                        d["OverrideMaterial"] = (
+                            v is not None and v.get("value") == "true")
                 if d:
                     if "ShapeColor" in d:
                         d.setdefault("Transparency", 0)
