@@ -231,14 +231,24 @@ class MirrorPlacer(MultiPlacer):
         return self.assembly
 
     def place(self, volRef):
+        """The mirror image of the source as a physvol of a new assembly.
+
+        FreeCAD's result is the reflection M of the source *with its
+        placement* (R_src, t_src): x -> M (R_src x + t_src) + 2 (b.n) n for
+        the plane through Base b with unit normal n.  GDML writes a physvol as
+        x -> R (S x) + pos, so S is a reflection along one axis and
+        R = M R_src S, a proper rotation.  The source's rotation used to be
+        left out, so a mirror of a rotated object - a mirror of a mirror that
+        had been turned (mirrorTest-3c) - came out unturned; and Base was
+        ignored (plane through the origin).
+        """
         global structure
         name = self.name()
         assembly = ET.Element("assembly", {"name": name})
-        # structure.insert(0, assembly)
-        # insert just before worlVol, which should be last
+        # insert just before worldVol, which should be last
         worldIndex = len(structure) - 1
         structure.insert(worldIndex, assembly)
-        pos = self.obj.Source.Placement.Base
+        src = self.obj.Source.Placement
         name = volRef + "_mirror"
         # bordersurface might need physvol to have a name
         physvolName = NameManager.getPhysvolName(self.obj)
@@ -246,42 +256,36 @@ class MirrorPlacer(MultiPlacer):
             assembly, "physvol", {"name": physvolName}
         )
         ET.SubElement(pvol, "volumeref", {"ref": volRef})
-        normal = self.obj.Normal
-        # reflect the position about the reflection plane
-        unitVec = normal.normalize()
-        posAlongNormal = pos.dot(unitVec) * unitVec
-        posParalelToPlane = pos - posAlongNormal
-        newPos = posParalelToPlane - posAlongNormal
-        # first reflect about x-axis
-        # then rotate to bring x-axis to direction of normal
-        rotX = False
-        if normal.x == 1:
+
+        n = Vector(self.obj.Normal)
+        n.normalize()
+        base = Vector(getattr(self.obj, "Base", Vector(0, 0, 0)))
+        # reflection matrix M = I - 2 n n^T
+        M = FreeCAD.Matrix(
+            1 - 2 * n.x * n.x, -2 * n.x * n.y, -2 * n.x * n.z, 0,
+            -2 * n.y * n.x, 1 - 2 * n.y * n.y, -2 * n.y * n.z, 0,
+            -2 * n.z * n.x, -2 * n.z * n.y, 1 - 2 * n.z * n.z, 0,
+            0, 0, 0, 1)
+        pos = M.multVec(src.Base) + n * (2 * base.dot(n))
+        # S: the reflection along the normal's axis when the normal is an
+        # axis (no rotation needed for an unrotated source, as before),
+        # otherwise along x
+        eps = 1e-9
+        if abs(abs(n.x) - 1) < eps:
             scl = Vector(-1, 1, 1)
-            newPos = Vector(-pos.x, pos.y, pos.z)
-        elif normal.y == 1:
+        elif abs(abs(n.y) - 1) < eps:
             scl = Vector(1, -1, 1)
-            newPos = Vector(pos.x, -pos.y, pos.z)
-        elif normal.z == 1:
-            scl = Vector(1, 1, 1 - 1)
-            newPos = Vector(pos.x, pos.y, -pos.z)
+        elif abs(abs(n.z) - 1) < eps:
+            scl = Vector(1, 1, -1)
         else:
             scl = Vector(-1, 1, 1)
-            newPos = Vector(-pos.x, pos.y, pos.z)
-            rotX = True
+        S = FreeCAD.Matrix()
+        S.scale(scl)
+        rot = FreeCAD.Rotation(M * src.Rotation.toMatrix() * S)
 
-        rot = FreeCAD.Rotation()
-        if rotX is True:
-            # rotation to bring normal to x-axis (might have to reverse)
-            rot = FreeCAD.Rotation(Vector(1, 0, 0), unitVec)
-            # The angle of rotation of the image twice the angle of rotation of the mirror
-            rot.Angle = 2 * rot.Angle
-            newPos = rot * newPos
-        sourcePlacement = FreeCAD.Placement(newPos, rot)
-        # placement = self.obj.Placement*sourcePlacement
-        placement = sourcePlacement
-        exportPosition(name, pvol, placement.Base)
-        if rotX is True:
-            exportRotation(name, pvol, placement.Rotation)
+        exportPosition(name, pvol, pos)
+        if abs(rot.Angle) > 1e-12:
+            exportRotation(name, pvol, rot)
         exportScaling(name, pvol, scl)
 
         self.assembly = assembly
