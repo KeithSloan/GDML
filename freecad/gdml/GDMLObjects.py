@@ -2250,8 +2250,13 @@ class GDMLTorus(GDMLsolid):
         spnt = FreeCAD.Vector(0, 0, 0)
         sdir = FreeCAD.Vector(0, 0, 1)
 
+        # Tube section 0..360 (seam on the outer equator), not -180..180:
+        # with -180..180 a non-uniform scale (a Draft Clone with Scale
+        # (2.5, 1, 1)) fails in OpenCASCADE ("BSpline curve: Knots interval
+        # values too close") and FreeCAD falls back to a uniform cube-root
+        # scale (arrayTest-6_scaled, -7_scaled).  Same solid either way.
         outerTorus = Part.makeTorus(
-            rtor, rmax, spnt, sdir, -180, 180, getAngleDeg(fp.aunit, fp.deltaphi)
+            rtor, rmax, spnt, sdir, 0, 360, getAngleDeg(fp.aunit, fp.deltaphi)
         )
         if rmin > 0:
             innerTorus = Part.makeTorus(
@@ -2259,8 +2264,8 @@ class GDMLTorus(GDMLsolid):
                 rmin,
                 spnt,
                 sdir,
-                -180,
-                180,
+                0,
+                360,
                 getAngleDeg(fp.aunit, fp.deltaphi),
             )
             torus = outerTorus.cut(innerTorus)
