@@ -15,7 +15,6 @@ import FreeCAD as App
 from FreeCAD import Vector, Rotation
 import Part
 from FreeCAD import Matrix
-import MeshPart
 
 from dataclasses import dataclass
 
@@ -45,6 +44,24 @@ class Moments:
         return rot*self.M*rinv
 
 
+def documentTree(doc):
+    ''' Return the main window's document tree widget.
+    FreeCAD 26.x has more than one QTreeWidget in the main window, and the
+    document tree is no longer guaranteed to be the first, so pick the one
+    whose top-level items include this document's label.
+    '''
+    trees = FreeCADGui.getMainWindow().findChildren(QtGui.QTreeWidget)
+    for tree in trees:
+        for i in range(tree.topLevelItemCount()):
+            top = tree.topLevelItem(i)
+            if top.text(0) == doc.Label:
+                return tree
+            for j in range(top.childCount()):
+                if top.child(j).text(0) == doc.Label:
+                    return tree
+    return trees[0]
+
+
 def buildDocTree():
 
     global childObjects
@@ -69,14 +86,14 @@ def buildDocTree():
                     # print(f"added {treeLabel}")
                     addDaughters(childItem)
             except Exception as e:
-                print(e)
+                report(f"tree item '{treeLabel}' under '{objectLabel}' skipped: {e}")
         return
 
     # Get world volume from document tree widget
     worldObj = FreeCADGui.Selection.getSelection()[0]
-    tree = FreeCADGui.getMainWindow().findChildren(QtGui.QTreeWidget)[0]
-    it = QtGui.QTreeWidgetItemIterator(tree)
     doc = FreeCAD.ActiveDocument
+    tree = documentTree(doc)
+    it = QtGui.QTreeWidgetItemIterator(tree)
     found = False
 
     for nextObject in it:
@@ -99,8 +116,7 @@ def buildDocTree():
                 addDaughters(item)
                 break
         except Exception as e:
-            print(e)
-            FreeCADobject = None
+            report(f"tree item '{treeLabel}' skipped: {e}")
 
 
 def MonteCarloMoments(shape, nsim: int) -> Moments:
@@ -166,6 +182,147 @@ def MonteCarloMoments(shape, nsim: int) -> Moments:
     return moments
 
 
+problems: list = []
+
+
+def report(msg):
+    ''' Record a problem that may make the result wrong. It goes to FreeCAD's
+    error output (red in the Report view), so an automated run flags it
+    instead of silently producing a wrong centre of mass.
+    '''
+    problems.append(msg)
+    try:
+        FreeCAD.Console.PrintError(f"COG: {msg}\n")
+    except Exception:
+        print(f"ERROR - COG: {msg}")
+
+
+def isArrayOfParts(obj) -> bool:
+    ''' A Draft array whose base is an App::Part. Its geometry is rebuilt
+    from the base Part's children and PlacementList, as the exporter writes
+    it (one copy of every child per element): in FreeCAD 1.1 the array's
+    Shape is null, and in 26.x with Fuse it is the fusion, which hides the
+    children that lie inside others (orthoArray-of-Container: 4 % less
+    volume than the exported geometry).
+    '''
+    base = getattr(obj, 'Base', None)
+    return (base is not None and getattr(base, 'TypeId', '') == 'App::Part'
+            and hasattr(obj, 'PlacementList'))
+
+
+def localShape(obj):
+    ''' Shape of obj in its parent's coordinates (i.e. including
+    obj.Placement), built from the document tree for App::Parts and for
+    arrays of Parts.
+    '''
+    if obj.TypeId == 'App::Part':
+        shapes = [localShape(child) for child in topObjects(obj)]
+        comp = Part.makeCompound([sh for sh in shapes if sh is not None and not sh.isNull()])
+        comp.Placement = obj.Placement
+        return comp
+    if isArrayOfParts(obj):
+        base = localShape(obj.Base)
+        copies = []
+        for pla in obj.PlacementList:   # as Draft does: each copy placed at pla
+            copy = base.copy()
+            copy.Placement = pla
+            copies.append(copy)
+        comp = Part.makeCompound(copies)
+        comp.Placement = obj.Placement
+        return comp
+    if hasattr(obj, 'Shape'):
+        if obj.Shape.isNull() or not obj.Shape.isValid():
+            raise RuntimeError(f"'{obj.Label}' has no valid shape")
+        return obj.Shape.copy()
+    return None
+
+
+def solidsOf(shape) -> list:
+    """ The solids of a shape; closed shells (e.g. a shape made from a mesh)
+    count as solids too.
+    """
+    solids = list(shape.Solids)
+    if not solids:
+        for shell in shape.Shells:
+            if shell.isClosed():
+                try:
+                    solids.append(Part.Solid(shell))
+                except Exception:
+                    pass
+    for solid in solids:
+        if solid.Volume < 0:      # inside-out shell
+            solid.reverse()
+    return solids
+
+
+def shapeMoments(shape, label) -> tuple:
+    """ (volume, volume-weighted centre, inertia about the origin) summed over
+    the solids of a shape that is already in world coordinates.  Each solid's
+    own Volume, CenterOfMass and MatrixOfInertia are exact; the MatrixOfInertia
+    of a whole compound, or of a mesh rebuilt from it, was not (arrayTest-5,
+    -7: inertia 2-3 % low; arrayTest-6_scaled: centre of mass 77 mm out).
+    """
+    vol: float = 0
+    cmSum: Vector = Vector(0, 0, 0)
+    II: Matrix = Matrix(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    solids = solidsOf(shape)
+    if not solids:
+        report(f"'{label}' contains no solids")
+    for solid in solids:
+        v = solid.Volume
+        mom = Moments(v, solid.CenterOfMass, solid.MatrixOfInertia)
+        II += mom.inertiaAboutOrigin()
+        cmSum += v * solid.CenterOfMass
+        vol += v
+    return (vol, cmSum, II)
+
+
+def worldShape(obj):
+    """ Copy of obj.Shape in world coordinates: the shape's own placement
+    (normally obj.Placement) with the placements of the Parts above obj. """
+    parentPl = obj.getGlobalPlacement().multiply(obj.Placement.inverse())
+    shape = obj.Shape.copy()
+    shape.Placement = parentPl.multiply(obj.Shape.Placement)
+    return shape
+
+
+def meshMoments(obj) -> tuple:
+    """ Exact (volume, volume-weighted centre, inertia about the origin) of a
+    closed mesh, from signed tetrahedra on its triangles.  Rebuilding a solid
+    with makeShapeFromMesh(..., 0.5) merged vertices of small meshes
+    (importObjTest: centre of mass 1 mm out). """
+    import numpy as np
+    parentPl = obj.getGlobalPlacement().multiply(obj.Placement.inverse())
+    points, facets = obj.Mesh.Topology    # points include obj.Placement
+    if len(facets) == 0:
+        report(f"'{obj.Label}' mesh has no facets")
+        return (0.0, Vector(0, 0, 0), Matrix(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    P = np.array([tuple(parentPl.multVec(p)) for p in points], dtype=float)
+    F = np.array(facets, dtype=int)
+    a, b, c = P[F[:, 0]], P[F[:, 1]], P[F[:, 2]]
+    v = np.einsum('ij,ij->i', a, np.cross(b, c)) / 6.0     # tetra (0, a, b, c)
+    s = a + b + c
+    vol = v.sum()
+    first = (v[:, None] * s).sum(axis=0) / 4.0
+    # int x_i x_j over tetra (0,a,b,c) = v/20 (a_i a_j + b_i b_j + c_i c_j + s_i s_j)
+    S = (np.einsum('k,ki,kj->ij', v, a, a) + np.einsum('k,ki,kj->ij', v, b, b)
+         + np.einsum('k,ki,kj->ij', v, c, c) + np.einsum('k,ki,kj->ij', v, s, s)) / 20.0
+    if vol < 0:      # facets point inwards
+        vol, first, S = -vol, -first, -S
+    II = Matrix(S[1, 1] + S[2, 2], -S[0, 1], -S[0, 2], 0,
+                -S[0, 1], S[0, 0] + S[2, 2], -S[1, 2], 0,
+                -S[0, 2], -S[1, 2], S[0, 0] + S[1, 1], 0,
+                0, 0, 0, 0)
+    return (float(vol), Vector(*[float(x) for x in first]), II)
+
+
+def exported(obj) -> bool:
+    ''' False for objects the GDML exporter skips (exportFlag = False),
+    e.g. the hidden original of an expanded array, so the COG covers
+    exactly what is exported (same test as exportGDML.checkExportFlag) '''
+    return getattr(obj, "exportFlag", True) is not False
+
+
 def topObjects(part) -> list:
     ''' return a list containing the top shapes contained in part
     a top shape may contain other shapes, but cannot be contained in
@@ -193,82 +350,17 @@ def partCM(part) -> tuple:
     II: Matrix = Matrix(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
     for obj in outerObjects:
-        if hasattr(obj, 'Shape'):
-            vol = obj.Shape.Volume
-            shape = obj.Shape
-            cm0 = obj.Shape.CenterOfGravity
-            if hasattr(shape, 'MatrixOfInertia'):
-                II0 = obj.Shape.MatrixOfInertia
-            else:
-                # print(f"{obj.Label} has no MatrixOfInertia. Calculate using MonteCarlo")
-                # moments: Moments = MonteCarloMoments(shape, 50000)
-                # print(f"{obj.Label} has no MatrixOfInertia. Calculate using MonteCarlo")
-                mesh = MeshPart.meshFromShape(Shape=obj.Shape, LinearDeflection=0.5, AngularDeflection=0.524,
-                                              Relative=False)
-                shape = Part.Shape()
-                shape.makeShapeFromMesh(mesh.Topology, 0.5)
-                solid = Part.makeSolid(shape)
-                II0 = solid.MatrixOfInertia
-
-            globalPlacement = obj.getGlobalPlacement()
-            rotglob = globalPlacement.Rotation
-
-            # Note: There are three placements that have to be taken into account
-            # When calculating the moments of inertial relative to the world origin
-            # Take an object in the FreeCAD Tree:
-            # App::Part
-            #   Solid_with_Shape
-            # placement0 = App::Part.placement
-            # placement1 = solid_with_Shape.placement
-            # placement2 = solid_with_Shape.CenterOfGravity
-            #
-            # Assume we have a solid that is not symmetric about the origin, say a half sphere, with
-            # center at the origin and the hemisphere completely in the x>0 quadrants
-            # Assume the sphere is placed with its center at the origin, i.e, placement1 = (0, 0, 0)
-            # then placement2 = (xcg, 0, 0)
-            # If placement1 != (0,0,0), say placement1 = (x1, y1, z1)
-            # Then placement2, as reported by the Shape.CenterOfGravity will include placement1:
-            # placement2 = (x1+xcg, y1, z1)
-            # The global placement includes placement0 + placement1, BUT NOT the unshifted center of mass (xcg, 0, 0)
-            # That is globalPlacement = placement1 + placement2
-            # Therefore, the global location of the center of mass is
-            # globalPlacement.Base + CenterOfGravity - placement1,Base
-            rotobj = obj.Placement.Rotation
-            cmglob = globalPlacement.Base + rotglob*rotobj.inverted()*(cm0 - obj.Placement.Base)
-
-            mom0: Moments = Moments(vol, cmglob, II0)
-            # Note MatrixOfInertial already includes the rotation obj.Placement.Rotation
-            # but the global rotation already includes the object's Placement.Rotation
-            # So we have to take that rotation out before we apply the global rotation
-            mom0.M = mom0.inertiaRotated(rotobj.inverted())
-            # do the global rotation
-            mom0.M = mom0.inertiaRotated(rotglob)
-
-            IIorigin: Matrix = mom0.inertiaAboutOrigin()
+        if not exported(obj):
+            continue
+        if isArrayOfParts(obj):
+            # Rebuild from the base Part: world placement of the array's parent
+            # times the array's shape in parent coordinates.
+            parentPl = obj.getGlobalPlacement().multiply(obj.Placement.inverse())
+            shape = localShape(obj)
+            shape.Placement = parentPl.multiply(shape.Placement)
+            vol, cmSum, IIorigin = shapeMoments(shape, obj.Label)
             II += IIorigin
-            cm += vol * cmglob
-            totVol += vol
-
-            # prettyPrint(obj.Label, vol, cmglob, IIorigin)
-
-        elif obj.TypeId == "Mesh::Feature":
-            mesh = obj.Mesh
-            shape = Part.Shape()
-            shape.makeShapeFromMesh(mesh.Topology, 0.5)
-            solid = Part.makeSolid(shape)
-            II0 = solid.MatrixOfInertia
-            globalPlacement = obj.getGlobalPlacement()
-            rotglob = globalPlacement.Rotation
-            rotobj = obj.Placement.Rotation
-            cm0 = shape.CenterOfGravity
-            vol = shape.Volume
-            cmglob = globalPlacement.Base + rotglob*rotobj.inverted()*(cm0 - obj.Placement.Base)
-            mom0: Moments = Moments(vol, cmglob, II0)
-            mom0.M = mom0.inertiaRotated(rotobj.inverted())
-            mom0.M = mom0.inertiaRotated(rotglob)
-            IIorigin: Matrix = mom0.inertiaAboutOrigin()
-            II += IIorigin
-            cm += vol * cmglob
+            cm += cmSum
             totVol += vol
 
         elif obj.TypeId == 'App::Part':
@@ -276,8 +368,29 @@ def partCM(part) -> tuple:
             cm += partVol * cm0
             totVol += partVol
             II += II0
-            prettyPrint(obj.Label, partVol, cm0, II0)
+            prettyPrint(obj.Label, partVol, cm0, II0, sys.stdout)
 
+        elif obj.TypeId == "Mesh::Feature":
+            vol, cmSum, IIorigin = meshMoments(obj)
+            II += IIorigin
+            cm += cmSum
+            totVol += vol
+
+        elif hasattr(obj, 'Shape'):
+            if obj.Shape.isNull() or not obj.Shape.isValid():
+                raise RuntimeError(f"'{obj.Label}' ({obj.TypeId}) has no valid shape")
+            if not solidsOf(obj.Shape):
+                # sketches, Draft wires, helices ...: not exported, and the
+                # MatrixOfInertia of a curve is not a volume's (PathArray2)
+                print(f"COG: '{obj.Label}' ({obj.TypeId}) has no solid - skipped")
+                continue
+            vol, cmSum, IIorigin = shapeMoments(worldShape(obj), obj.Label)
+            II += IIorigin
+            cm += cmSum
+            totVol += vol
+
+    if totVol == 0:
+        raise RuntimeError(f"'{part.Label}': no volume found")
     cm /= totVol
 
     return (totVol, cm, II)
@@ -349,7 +462,10 @@ def calcCenterOfMass(outfile=sys.stdout):
     totVol = 0
     II: Matrix = Matrix(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     childObjects = {}
+    problems.clear()
     buildDocTree()
+    if wv not in childObjects:
+        raise RuntimeError(f"'{wv.Label}' not found in the document tree")
 
     # for debugging doc tree
     for obj in childObjects:
@@ -359,7 +475,7 @@ def calcCenterOfMass(outfile=sys.stdout):
         print(f"{obj.Label} [{s}]")
 
     for part in childObjects[wv]:
-        if part.TypeId == 'App::Part':
+        if part.TypeId == 'App::Part' and exported(part):
             vol, cm0, II0 = partCM(part)
             prettyPrint(part.Label, vol, cm0, II0, outfile)
 
@@ -367,10 +483,14 @@ def calcCenterOfMass(outfile=sys.stdout):
             totVol += vol
             II += II0
 
+    if totVol == 0:
+        raise RuntimeError(f"'{wv.Label}': no volume found")
     cm = cm / totVol
 
     print(file=outfile)
     prettyPrint("Total ", totVol, cm, II, outfile)
+    if outfile is not sys.stdout:
+        outfile.close()
 
 if __name__ == '__main__':
     calcCenterOfMass()
