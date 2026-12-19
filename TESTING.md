@@ -4,7 +4,7 @@ Testing uses the companion repository
 [FreeCAD_GDML_Test_Collection](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection):
 FreeCAD test files, GDML test files, committed baselines (exported GDML and
 centres of gravity), and an automated harness under
-[`autotest/`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_1.1.4/autotest)
+[`autotest/`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/main/autotest)
 (see its README for every option). Each FreeCAD version is tested on its own
 branch of the test repo:
 
@@ -13,7 +13,7 @@ branch of the test repo:
 | 1.1.3 | [`test_FC_1.1.3`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_1.1.3) | [FreeCAD 1.1.3](#freecad-113--october-2026) |
 | 1.1.4 | [`test_FC_1.1.4`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_1.1.4) | [FreeCAD 1.1.4](#freecad-114--october-2026) |
 | 1.1.4, GDML 2.2.13 | [`test_GDML_2.2.13`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_GDML_2.2.13) | [GDML 2.2.13](#gdml-2213-on-freecad-114--november-2026) |
-| 26.3 | to do | |
+| 26.3, GDML 2.2.18 | [`test_FC_26.3`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_26.3) | [GDML 2.2.18 on FreeCAD 26.3](#gdml-2218-on-freecad-263--december-2026) |
 
 ## What is tested
 
@@ -31,6 +31,12 @@ For each GDML test file (`test_gdml_files/`): **import**, then **re-export**
 
 Results are compared with the committed baselines and between FreeCAD
 versions (`report.md`).
+
+From GDML 2.2.18 each release is also exported twice in one FreeCAD session
+(the second export must give the same bytes) and with `freecadcmd`, without
+the GUI (the result must match the GUI export). The three runs are listed in
+the test repo's
+[`autotest/CHECKLISTS.md`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/blob/main/autotest/CHECKLISTS.md).
 
 ### Geant4
 
@@ -80,6 +86,26 @@ AT_ONLY='Loft*,arrayTest-1.FCStd' autotest/run_versions.sh   # a few files
 # 3. Geant4 load + COG comparison on a finished run
 autotest/run_geant4.sh autotest_results/<run>
 ```
+
+### Repeated and headless export (GDML export 2.3)
+
+```bash
+# freecadcmd: two exports in a row, two documents, a saved file - same bytes
+FREECAD_EXECUTABLE=/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd \
+    python3 -m unittest freecad/gdml/tests/export_rerun/test_export_rerun.py
+```
+
+Over the whole test collection (from the test repo):
+
+```bash
+AT_RUN_ID=<id>-shared AT_SHARED_SESSION=1 AT_STAGES=open,export,export2,import \
+    autotest/run_versions.sh fc-26.3                       # GUI, all files in one session
+autotest/run_headless.sh fc-26.3 autotest_results/<id>     # freecadcmd, compared with GUI run <id>
+```
+
+In the FreeCAD GUI, `freecad/gdml/tests/export_rerun/gui_compare.py` exports
+the active document (or every `.gdml` in a folder) twice with the GUI tree
+and once with the tree used without the GUI, and lists any difference.
 
 ### Geant4 for the comparison
 
@@ -217,15 +243,81 @@ run in the same FreeCAD through the FreeCAD MCP server:
 - Geant4 reported 22 overlap warnings because the self-test put most of its
   solids at the origin; it now places them 50 mm apart (2.2.15).
 
+## GDML 2.2.18 on FreeCAD 26.3 — December 2026
+
+macOS 26.1 arm64, FreeCAD 26.3.0 (Python 3.13.18, OCC 8.0.2), Geant4 from the
+conda-forge environment above; GDML branch `ExportReRun` (2.2.18), test repo
+branch [`test_FC_26.3`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_26.3), whose
+test files were re-saved with 26.3 (run `resave-26.3`: 80/80 saved, no
+invalid objects).
+
+**FreeCAD side** (run `gdml-2.2.18f`, a fresh FreeCAD per file, GDML
+`384f9736`): 98/98 files exported; 93 `OK`, 5 `OK_WITH_WARNINGS`, all real:
+
+| file | warning |
+|---|---|
+| `COG_Expanded_simple_array` | border surface `ScintWrap01` left out: its physvols are not exported (`exportFlag` False) |
+| `PathArray`, `array-of-array-of-solid`, `assembly.gdml` | the model extends outside its world volume (see FreeCAD 1.1.4 above) |
+| `PathArray2` | the Draft circle is not a solid, so it is not exported |
+
+**Geant4:** all 80 FreeCAD exports load (73 before). **79 MATCH, 1 DIFF**:
+`Sweep`, tessellated at 0.5 mm deflection, has 1.06 % less volume.
+
+**Second export** (run `gdml-2.2.18f-shared`, all files in one FreeCAD
+session): the same statuses, and every file's second export
+byte-identical to the first.
+
+**Without the GUI** (run `headless-20261219-164220`, `freecadcmd`, all 80
+files in one process, GDML with the link-colour fix): every file exported
+twice with the same bytes, and 80/80 byte-identical to the GUI export.
+
+**Baselines** (`FC_exported_gdml/`, `FC_COGs/`) on `test_FC_26.3` were
+replaced with this run's exports and COGs (the old ones dated from FreeCAD
+1.0.0); `compare.py` now flags only the five files above.
+
+How the Geant4 comparison went during the round:
+
+| run | GDML / test repo | MATCH | DIFF | not compared |
+|---|---|---|---|---|
+| `gdml-2.2.18` | export 2.3 (repeat and headless export) | 49 | 24 | 7 (Geant4 rejected) |
+| `gdml-2.2.18b` | + exporter fixes, COG script fixes | 60 | 19 | 1 |
+| `gdml-2.2.18d` | + checker rebuilt, mirrors, MultiCommon, GDMLTorus 0..360 | 71 | 7 | 2 |
+| `gdml-2.2.18e` | + COG script links and mirrors; files re-saved with 26.3 | 78 | 2 | 0 |
+| `gdml-2.2.18f` | + mirror of a rotated source | 79 | 1 | 0 |
+
+Fixed during this round:
+
+| problem | fix |
+|---|---|
+| A second export in a session could lose tessellated solids (Fillet, Chamfer, Loft, Sweep, gears) and leave dangling `solidref`s; only a FreeCAD restart helped | every export starts from a clean state (`_beginExport`) and takes the world volume it is given, not the GUI selection |
+| Export needed the GUI | `exportWorld()`, `exportDocument()`, `CommandLine/fcstd2gdml.py`; tree, colours and mesh deviation worked out from the saved document |
+| `Target-Unmeshed`, `COG_TestExtrudeSketchBox`: plain Part / PartDesign solids left out of the export (an empty world; 64 % of the volume missing) | tessellated |
+| `MultiCommon`: no exporter | written as the solid FreeCAD shows (26.3: first shape ∩ union of the others) |
+| `COG_Expanded_simple_array`: Geant4 aborted on a border surface | border surfaces use the physvol names actually written, dangling ones dropped; referenced physvols named `<lv>_PV`, the name Geant4's GDML reader gives them, so they are not renamed (Geant4 can lose a renamed physvol) |
+| `UnionTest`: boolean rotations about two axes wrong | Geant4 reads a boolean's rotation as Rz·Ry·Rx, not inverted; exporter and importer (`GDMLShared.setPlacement`) follow it |
+| `extrudeLimitation-1`, `extrudedParabola-2`: 1-3 % volume lost | curves discretised keeping the area (`discretiseKeepVolume`) |
+| `mirrorTest-*`: mirrors tessellated (regression in this round); mirror of a turned mirror placed wrong | mirrors kept as reflected placements; the source's rotation kept (`mirrorTest-3c`) |
+| `arrayTest-6_scaled`, `-7_scaled`: Draft Clone with Scale (2.5,1,1) scaled uniformly | FreeCAD bug [#35168](https://github.com/FreeCAD/FreeCAD/issues/35168) for tori with a -180..180 section; GDMLTorus built 0..360 |
+| Headless export of Draft link arrays: Base not claimed, extra colours | link arrays treated as in the GUI; no colour from a link's view provider |
+| Checker: daughters of rotated mothers misplaced; sparse solids up to 30 mm out (fixed 10⁶ throws); division by zero on reflected solids | placements composed explicitly; Monte Carlo to 10⁶ hits with standard errors, 60 s per solid; `geant4_cog.py --sigmas 4` |
+| COG script: compound inertia, rebuilt meshes, curves counted, arrays of Parts, links, mirror sources | moments summed per solid in world coordinates; exact mesh moments; non-solids skipped; links and mirror chains as exported |
+| OpenCASCADE: volume of an extruded parabola 4 % low (`extrudedParabola-2`) | COG script checks such solids against a fine mesh |
+| Harness: `recompute()` rebuilt nothing in a freshly opened file; `compare.py` compared some files with another file's baseline | test files re-saved once per FreeCAD release (stage `resave`); baseline matched by file name |
+
 ## TODO
 
 - [x] **FreeCAD 1.1.4**: full run, Geant4 comparison, compare with 1.1.3.
 - [x] **GDML 2.2.13** on FreeCAD 1.1.4: full run, Geant4 comparison, compare
       with 1 November; scripting API self-test.
-- [ ] **FreeCAD 26.3** (rc2 now, then release): full run and Geant4
-      comparison.
+- [x] **FreeCAD 26.3** with GDML 2.2.18: full run, Geant4 comparison,
+      second-export and headless runs.
 - [ ] Enlarge the world boxes of `PathArray` and `array-of-array-of-solid`.
 - [ ] Export log on Windows (written to be portable; not yet run there).
-- [ ] Resolve the open items above; refresh the committed baselines once the
-      exports are confirmed against Geant4.
+- [x] Resolve the open items of the 1.1.3 round; refresh the committed
+      baselines once the exports are confirmed against Geant4 (done on
+      `test_FC_26.3`).
+- [ ] Drop the GDMLTorus 0..360 workaround once FreeCAD
+      [#35168](https://github.com/FreeCAD/FreeCAD/issues/35168) is fixed.
+- [ ] `COG_Expanded_simple_array`: decide whether the volumes of border
+      surface `ScintWrap01` should be exported.
 - [ ] Move the remaining exporter `print()` diagnostics to `GDMLLog`.

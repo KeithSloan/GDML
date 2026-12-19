@@ -36,12 +36,11 @@ from sys import breakpointhook
 import FreeCAD, os, Part, math
 import Sketcher
 import FreeCAD as App
-import FreeCADGui
-from PySide import QtGui
+# No FreeCADGui / PySide import here: the exporter must also run without the
+# GUI (freecadcmd, scripts).  The few GUI-only bits import them locally.
 
 from FreeCAD import Vector
 
-import random
 import re
 from .GDMLObjects import GDMLcommon, GDMLBox, GDMLTube
 
@@ -232,14 +231,24 @@ class MirrorPlacer(MultiPlacer):
         return self.assembly
 
     def place(self, volRef):
+        """The mirror image of the source as a physvol of a new assembly.
+
+        FreeCAD's result is the reflection M of the source *with its
+        placement* (R_src, t_src): x -> M (R_src x + t_src) + 2 (b.n) n for
+        the plane through Base b with unit normal n.  GDML writes a physvol as
+        x -> R (S x) + pos, so S is a reflection along one axis and
+        R = M R_src S, a proper rotation.  The source's rotation used to be
+        left out, so a mirror of a rotated object - a mirror of a mirror that
+        had been turned (mirrorTest-3c) - came out unturned; and Base was
+        ignored (plane through the origin).
+        """
         global structure
         name = self.name()
         assembly = ET.Element("assembly", {"name": name})
-        # structure.insert(0, assembly)
-        # insert just before worlVol, which should be last
+        # insert just before worldVol, which should be last
         worldIndex = len(structure) - 1
         structure.insert(worldIndex, assembly)
-        pos = self.obj.Source.Placement.Base
+        src = self.obj.Source.Placement
         name = volRef + "_mirror"
         # bordersurface might need physvol to have a name
         physvolName = NameManager.getPhysvolName(self.obj)
@@ -247,42 +256,36 @@ class MirrorPlacer(MultiPlacer):
             assembly, "physvol", {"name": physvolName}
         )
         ET.SubElement(pvol, "volumeref", {"ref": volRef})
-        normal = self.obj.Normal
-        # reflect the position about the reflection plane
-        unitVec = normal.normalize()
-        posAlongNormal = pos.dot(unitVec) * unitVec
-        posParalelToPlane = pos - posAlongNormal
-        newPos = posParalelToPlane - posAlongNormal
-        # first reflect about x-axis
-        # then rotate to bring x-axis to direction of normal
-        rotX = False
-        if normal.x == 1:
+
+        n = Vector(self.obj.Normal)
+        n.normalize()
+        base = Vector(getattr(self.obj, "Base", Vector(0, 0, 0)))
+        # reflection matrix M = I - 2 n n^T
+        M = FreeCAD.Matrix(
+            1 - 2 * n.x * n.x, -2 * n.x * n.y, -2 * n.x * n.z, 0,
+            -2 * n.y * n.x, 1 - 2 * n.y * n.y, -2 * n.y * n.z, 0,
+            -2 * n.z * n.x, -2 * n.z * n.y, 1 - 2 * n.z * n.z, 0,
+            0, 0, 0, 1)
+        pos = M.multVec(src.Base) + n * (2 * base.dot(n))
+        # S: the reflection along the normal's axis when the normal is an
+        # axis (no rotation needed for an unrotated source, as before),
+        # otherwise along x
+        eps = 1e-9
+        if abs(abs(n.x) - 1) < eps:
             scl = Vector(-1, 1, 1)
-            newPos = Vector(-pos.x, pos.y, pos.z)
-        elif normal.y == 1:
+        elif abs(abs(n.y) - 1) < eps:
             scl = Vector(1, -1, 1)
-            newPos = Vector(pos.x, -pos.y, pos.z)
-        elif normal.z == 1:
-            scl = Vector(1, 1, 1 - 1)
-            newPos = Vector(pos.x, pos.y, -pos.z)
+        elif abs(abs(n.z) - 1) < eps:
+            scl = Vector(1, 1, -1)
         else:
             scl = Vector(-1, 1, 1)
-            newPos = Vector(-pos.x, pos.y, pos.z)
-            rotX = True
+        S = FreeCAD.Matrix()
+        S.scale(scl)
+        rot = FreeCAD.Rotation(M * src.Rotation.toMatrix() * S)
 
-        rot = FreeCAD.Rotation()
-        if rotX is True:
-            # rotation to bring normal to x-axis (might have to reverse)
-            rot = FreeCAD.Rotation(Vector(1, 0, 0), unitVec)
-            # The angle of rotation of the image twice the angle of rotation of the mirror
-            rot.Angle = 2 * rot.Angle
-            newPos = rot * newPos
-        sourcePlacement = FreeCAD.Placement(newPos, rot)
-        # placement = self.obj.Placement*sourcePlacement
-        placement = sourcePlacement
-        exportPosition(name, pvol, placement.Base)
-        if rotX is True:
-            exportRotation(name, pvol, placement.Rotation)
+        exportPosition(name, pvol, pos)
+        if abs(rot.Angle) > 1e-12:
+            exportRotation(name, pvol, rot)
         exportScaling(name, pvol, scl)
 
         self.assembly = assembly
@@ -724,6 +727,10 @@ def addPhysVolPlacement(obj, xmlVol, placement, pvName=None, refName=None) -> No
         else:
             pvName = NameManager.getPhysvolName(obj)
 
+    if pvName is not None:
+        # border surfaces refer to physvols by these names (_placedPVnames)
+        _placedPVnames.setdefault(obj, []).append(pvName)
+
     if not hasattr(obj, "CopyNumber"):
         if pvName is None:
             pvol = ET.SubElement(xmlVol, "physvol")
@@ -896,6 +903,22 @@ def exportScaling(name, xml, scl):
     ET.SubElement(xml, "scaleref", {"ref": sclName})
 
 
+def exportSolidRotation(name, xml, rot):
+    """Rotation of a boolean's second solid or of a multiUnionNode.
+
+    Geant4's GDML reader builds these as rotateX(x), rotateY(y), rotateZ(z),
+    i.e. Rz*Ry*Rx applied to the solid, and - unlike a physvol - does not
+    invert it.  exportRotation(rot, invertRotation=False) writes the angles
+    of Rx*Ry*Rz = rot, which is only the same for a turn about one axis
+    (UnionTest: tube turned about two axes, centre of mass 0.1 mm off), and
+    the multiUnion of a MultiFuse used the physvol convention (turned the
+    wrong way).  The physvol angles of the inverse rotation are what Geant4
+    wants: -(angles of Rx*Ry*Rz = rot^-1) give Rz*Ry*Rx = rot.
+    PolarArrayExporter already wrote its nodes this way.
+    """
+    exportRotation(name, xml, rot.inverted(), invertRotation=True)
+
+
 def processPlacement(name, xml, placement):
     exportPosition(name, xml, placement.Base)
     exportRotation(name, xml, placement.Rotation)
@@ -915,15 +938,26 @@ def addVolRef(volxml, volName, obj, solidName=None):
     params = FreeCAD.ParamGet("User parameter:BaseApp/Preferences/Mod/GDML")
     addColor = params.GetBool('exportColors', True)
 
+    # The colour lives on the view provider.  Use it whenever there is one,
+    # not only when FreeCAD.GuiUp; without one, the colour saved in the
+    # .FCStd (see _viewData), so a headless export matches the GUI.
+    # View providers with OverrideMaterial (links: Draft link arrays,
+    # App::Link; App::Part from 26.3) are left out: their ShapeAppearance is
+    # an override, not the shape's colour - what shows is the linked object's
+    # or the members' colours unless OverrideMaterial is set.  FreeCAD up to
+    # 26.3 gives a link no ShapeColor, so the GUI never wrote one, and later
+    # versions add one that would change the output.  The saved data
+    # (_readGuiDocument) carries OverrideMaterial too, so headless agrees.
+    vo = _viewData(obj)
     if (
         addColor is True
-        and FreeCAD.GuiUp
-        and hasattr(obj, "ViewObject")
-        and hasattr(obj.ViewObject, "ShapeColor")
+        and vo is not None
+        and hasattr(vo, "ShapeColor")
+        and not hasattr(vo, "OverrideMaterial")
         and volName != WorldVOL
     ):
-        c = obj.ViewObject.ShapeColor
-        colour = (c[0], c[1], c[2], obj.ViewObject.Transparency/100)
+        c = vo.ShapeColor
+        colour = (c[0], c[1], c[2], vo.Transparency/100)
         colStr = "#" + "".join("{:02x}".format(round(v * 255)) for v in colour)
         ET.SubElement(
             volxml, "auxiliary", {"auxtype": "Color", "auxvalue": colStr}
@@ -1128,9 +1162,12 @@ class SurfaceManager:
             print(f"returning name of {dictKey} from Assembly dictionary")
             entry = AssemblyDict[dictKey]
             return entry.getPVname(obj, idx)
-        else:
-            print("No Parent")
-
+        # the name parentObj's physvol was written with - inside an assembly
+        # that is Geant4's imprint name (av_W_impr_X_name_pv_N), not PV_name
+        names = _placedPVnames.get(parentObj)
+        if names:
+            return names[0]
+        print("No Parent")
         return NameManager.getPhysvolName(parentObj)
 
     @staticmethod
@@ -1348,6 +1385,68 @@ class SurfaceManager:
                         obj2,
                         candSet2,
                     )
+        SurfaceManager.dropDanglingBorderSurfaces()
+        SurfaceManager.findableBorderPhysvols()
+
+    @staticmethod
+    def dropDanglingBorderSurfaces():
+        """Geant4 aborts on a <bordersurface> whose physvolref is not a
+        physvol in the file (e.g. a surface between volumes that are not
+        exported because an object above them has exportFlag False).  Leave
+        such surfaces out, with a warning in the .gdml.log."""
+        pvNames = {pv.get("name") for pv in structure.iter("physvol")
+                   if pv.get("name")}
+        for bs in list(structure.findall("bordersurface")):
+            missing = [r.get("ref") for r in bs.findall("physvolref")
+                       if r.get("ref") not in pvNames]
+            if missing:
+                GDMLLog.warning(
+                    f"border surface {bs.get('name')} left out: physvol "
+                    f"{', '.join(missing)} is not in the export (volume not "
+                    f"exported, e.g. exportFlag False)")
+                structure.remove(bs)
+
+    @staticmethod
+    def findableBorderPhysvols():
+        """Work around a Geant4 GDML reader problem.  A physvol inside a
+        <volume> is created as '<volume>_PV' and then renamed to its GDML
+        name, which marks G4PhysicalVolumeStore's name map stale; but the
+        next volume registered (an assembly imprint, say) marks the map valid
+        again without rebuilding it, so a border surface naming that physvol
+        aborts with "Referenced physvol ... was not found"
+        (COG_Expanded_simple_array: PV_Det001 inside Obj001, Obj001 placed
+        by an assembly).  A physvol whose GDML name is '<volume>_PV' is never
+        renamed, so it is always found: give a referenced physvol that name
+        when its volume is placed only there and the name is free."""
+        refs = {r.get("ref") for bs in structure.findall("bordersurface")
+                for r in bs.findall("physvolref")}
+        if not refs:
+            return
+        allNames = [pv.get("name") for pv in structure.iter("physvol")]
+        inVolumes = {}      # physvol name -> (element, volumeref)
+        placements = {}     # volumeref -> number of physvols in <volume>s
+        for vol in structure.findall("volume"):
+            for pv in vol.findall("physvol"):
+                vr = pv.find("volumeref")
+                if vr is None:
+                    continue
+                lv = vr.get("ref")
+                placements[lv] = placements.get(lv, 0) + 1
+                inVolumes[pv.get("name")] = (pv, lv)
+        for ref in sorted(r for r in refs if r in inVolumes):
+            pv, lv = inVolumes[ref]
+            newName = f"{lv}_PV"
+            if ref == newName or placements.get(lv, 0) != 1 \
+                    or newName in allNames:
+                continue
+            pv.set("name", newName)
+            allNames.append(newName)
+            for bs in structure.findall("bordersurface"):
+                for r in bs.findall("physvolref"):
+                    if r.get("ref") == ref:
+                        r.set("ref", newName)
+            GDMLLog.info(f"physvol {ref} written as {newName} so that "
+                         "Geant4 can find it for its border surface")
 
 
 def printListObj(name, listArg):
@@ -2118,7 +2217,6 @@ def getMaterial(obj):
     # Temporary fix until the SetMaterials works
     # Somehow (now Feb 20) if a new gdml object is added
     # the default material is Geant4, and SetMaterials fails to change it
-    from .GDMLMaterials import getMaterialsList
     global usedGeant4Materials
 
     GDMLShared.trace("get Material : " + obj.Label)
@@ -2788,17 +2886,317 @@ def createWorldVol(volName):
     return worldVol
 
 
-def buildDocTree():
+# --- _EXPORT_RERUN_ ----------------------------------------------------------
+# Every export must start from the same state as the first export after a
+# FreeCAD restart, and must not need the GUI.  Before 2.3:
+#  * AutoTessellateExporter.shapesDict was never cleared, so a second export
+#    (Fillet/Chamfer/Loft/Sweep/other FeaturePython solids) found every shape
+#    "already exported", wrote no <tessellated> for it and left the volume's
+#    <solidref> pointing at a solid that is not in the file;
+#  * the tree root came from FreeCADGui.Selection, not from the world passed
+#    in, and .xml/GEMC exports reused the previous export's tree and names;
+#  * the gdmlInfo row index survived between exports (stale after the sheet
+#    was edited, or after reopening another file with the same name).
+# _beginExport() resets all of it; buildDocTree() takes the world explicitly.
+# ---------------------------------------------------------------------------
+
+def _viewObject(obj):
+    """obj's view provider, or None when FreeCAD runs without its GUI."""
+    try:
+        return getattr(obj, "ViewObject", None)
+    except Exception:
+        return None
+
+
+_placedPVnames = {}    # object -> physvol names it was written with (this export)
+_savedViewCache = {}   # .FCStd path -> (mtime, {object name: {property: value}})
+_useSavedViewData = True   # exportDocument(viewData=False) turns it off
+
+
+def _unpackColor(packed):
+    # App::Color packed RGBA, red in the high byte
+    return (((packed >> 24) & 255) / 255.0, ((packed >> 16) & 255) / 255.0,
+            ((packed >> 8) & 255) / 255.0, (packed & 255) / 255.0)
+
+
+def _readGuiDocument(path):
+    """View-provider properties saved in an .FCStd's GuiDocument.xml:
+    ShapeColor (from ShapeColor, or the first material of ShapeAppearance),
+    Transparency, Deviation, AngularDeflection, and OverrideMaterial (which
+    marks a link's view provider) - by object name."""
+    import struct
+    import zipfile
+    import xml.etree.ElementTree as XET
+
+    out = {}
+    try:
+        with zipfile.ZipFile(path) as z:
+            if "GuiDocument.xml" not in z.namelist():
+                return out     # saved without the GUI: no view data
+            root = XET.fromstring(z.read("GuiDocument.xml"))
+            for vp in root.iter("ViewProvider"):
+                name, props = vp.get("name"), vp.find("Properties")
+                if not name or props is None:
+                    continue
+                d = {}
+                for p in props.findall("Property"):
+                    pname = p.get("name")
+                    if pname == "ShapeColor" and "ShapeColor" not in d:
+                        c = p.find("PropertyColor")
+                        if c is not None:
+                            d["ShapeColor"] = _unpackColor(int(c.get("value")))
+                    elif pname == "ShapeAppearance":
+                        # binary material list, version 2/3: uint32 count,
+                        # then per material ambient, diffuse, ... (packed)
+                        m = p.find("MaterialList")
+                        if m is None or m.get("version") not in ("2", "3"):
+                            continue
+                        data = z.read(m.get("file"))
+                        if len(data) >= 12 and struct.unpack("<I", data[:4])[0] >= 1:
+                            d["ShapeColor"] = _unpackColor(
+                                struct.unpack("<I", data[8:12])[0])
+                    elif pname == "Transparency":
+                        v = p.find("Integer")
+                        if v is not None:
+                            d["Transparency"] = int(v.get("value"))
+                    elif pname in ("Deviation", "AngularDeflection"):
+                        v = p.find("Float")
+                        if v is not None:
+                            d[pname] = float(v.get("value"))
+                    elif pname == "OverrideMaterial":
+                        # only link view providers have it: see addVolRef
+                        v = p.find("Bool")
+                        d["OverrideMaterial"] = (
+                            v is not None and v.get("value") == "true")
+                if d:
+                    if "ShapeColor" in d:
+                        d.setdefault("Transparency", 0)
+                    out[name] = d
+    except Exception as e:
+        print(f"GDML export: no view data read from {path}: {e}")
+    return out
+
+
+def _viewData(obj):
+    """Where colour and mesh deviation come from: the view provider, or -
+    without one (freecadcmd) - the values saved in obj's .FCStd, so a headless
+    export of a saved file matches the GUI.  None if there is neither."""
+    vo = _viewObject(obj)
+    if vo is not None:
+        return vo
+    if not _useSavedViewData:
+        return None
+    doc = getattr(obj, "Document", None)
+    path = getattr(doc, "FileName", "") if doc is not None else ""
+    if not path or not os.path.isfile(path):
+        return None
+    mtime = os.path.getmtime(path)
+    hit = _savedViewCache.get(path)
+    if hit is None or hit[0] != mtime:
+        hit = (mtime, _readGuiDocument(path))
+        _savedViewCache[path] = hit
+    saved = hit[1].get(obj.Name)
+    if not saved:
+        return None
+    import types
+    return types.SimpleNamespace(**saved)
+
+
+def _useModelTree():
+    """True when the export tree is worked out from the document alone,
+    instead of from the view providers' claimChildren().  Always so without
+    the GUI; set GDML_MODEL_TREE=1 to do the same in the GUI (to compare)."""
+    if os.environ.get("GDML_MODEL_TREE", "") not in ("", "0"):
+        return True
+    return not FreeCAD.GuiUp
+
+
+def _partDeviation():
+    """Part workbench defaults a new view provider gets for Deviation (%) and
+    AngularDeflection (deg) - used when an object has no view provider."""
+    p = FreeCAD.ParamGet("User parameter:BaseApp/Preferences/Mod/Part")
+    return p.GetFloat("MeshDeviation", 0.2), p.GetFloat("MeshAngularDeflection", 28.5)
+
+
+def _isDocObject(v):
+    try:
+        return isinstance(v, FreeCAD.DocumentObject)
+    except Exception:
+        return hasattr(v, "TypeId") and hasattr(v, "Document") and hasattr(v, "Name")
+
+
+def _docObjects(value):
+    """Document objects in a Link / LinkList / LinkSub / LinkSubList value."""
+    out = []
+    if _isDocObject(value):
+        out.append(value)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            out.extend(_docObjects(v))
+    return out
+
+
+def _hasExtension(obj, ext):
+    try:
+        return obj.hasExtension(ext)
+    except Exception:
+        return False
+
+
+# Link properties through which a feature consumes other objects.  The GUI
+# tree shows those objects under the feature (its claimChildren()):
+# Part::Boolean Base/Tool, MultiFuse/MultiCommon Shapes, Mirroring/Revolution/
+# Offset Source, Extrusion/Fillet/Chamfer Base, Loft Sections, Sweep
+# Sections/Spine, Compound Links, Draft objects and arrays Base/Components.
+# Not "Objects": a Draft clone's view provider does not claim what it
+# clones.  Only properties whose type is a link are looked at.
+_CLAIM_PROPS = ("Base", "Tool", "Shapes", "Source", "Components",
+                "Links", "Sections", "Spine")
+
+
+def _featureChildren(obj):
+    kids = []
+    if _hasExtension(obj, "App::GroupExtension"):
+        # plain groups, GDML polycone/polyhedra zplanes (GroupExtensionPython)
+        kids.extend(o for o in (getattr(obj, "Group", []) or []) if o is not None)
+    props = getattr(obj, "PropertiesList", [])
+    for prop in _CLAIM_PROPS:
+        if prop not in props:
+            continue
+        try:
+            if "Link" not in obj.getTypeIdOfProperty(prop):
+                continue
+            kids.extend(_docObjects(getattr(obj, prop)))
+        except Exception:
+            continue
+    seen = set()
+    out = []
+    for k in kids:
+        if k not in seen:
+            seen.add(k)
+            out.append(k)
+    return out
+
+
+_PLAIN_LINK_TYPES = ("App::Link", "App::LinkElement", "App::LinkGroup")
+
+
+def _isPlainLink(obj):
+    """An App::Link (Gui::ViewProviderLink).  A Python feature with a link
+    extension - a Draft link array - is not: its view provider is Draft's."""
+    return obj.TypeId in _PLAIN_LINK_TYPES
+
+
+def _isDraftLink(obj):
+    return (not _isPlainLink(obj)
+            and _hasExtension(obj, "App::LinkBaseExtension"))
+
+
+def _draftLinkChildren(obj):
+    # mirrors Draft ViewProviderDraftLink.claimChildren(): an expanded array
+    # claims its elements, otherwise as ViewProviderDraft (Base, Objects,
+    # Components, Group)
+    expand = (obj.ExpandArray if hasattr(obj, "ExpandArray")
+              else getattr(obj, "ShowElement", False))
+    if expand:
+        return list(getattr(obj, "ElementList", []) or [])
+    kids = []
+    props = getattr(obj, "PropertiesList", [])
+    for prop in ("Base", "Objects", "Components", "Group"):
+        if prop not in props:
+            continue
+        try:
+            if "Link" in obj.getTypeIdOfProperty(prop):
+                kids.extend(_docObjects(getattr(obj, prop)))
+        except Exception:
+            continue
+    out = []
+    for k in kids:
+        if k not in out:
+            out.append(k)
+    return out
+
+
+def _linkChildren(link, _depth=0):
+    # mirrors Gui::ViewProviderLink::claimChildren()
+    linked = getattr(link, "LinkedObject", None)
+    hasSubName = False
+    if isinstance(linked, (list, tuple)):          # (object, subname)
+        hasSubName = len(linked) > 1 and bool(linked[1])
+        linked = linked[0] if linked else None
+    claim = bool(getattr(link, "LinkClaimChild", False)) and linked is not None
+    count = getattr(link, "ElementCount", 0) or 0
+    if count and not getattr(link, "ShowElement", True):
+        return [linked] if claim else []
+    elements = list(getattr(link, "ElementList", []) or [])
+    plainGroup = (linked is not None
+                  and _hasExtension(linked, "App::GroupExtension")
+                  and not _hasExtension(linked, "App::GeoFeatureGroupExtension"))
+    if elements or plainGroup:
+        return ([linked] if count and claim else []) + elements
+    if hasSubName or linked is None:
+        return []
+    # a plain link shows the linked object's children under it
+    kids = _modelChildren(linked, _depth + 1)
+    return ([linked] + kids) if claim else kids
+
+
+_modelChildCache = None   # {obj: children} while buildDocTree() runs
+
+
+def _modelChildren(obj, _depth=0):
+    """What obj.ViewObject.claimChildren() gives in the GUI tree, worked out
+    from the document alone (there are no view providers without the GUI).
+    App::Part: its Group minus the objects its members consume (Base/Tool of
+    a boolean, ...), in Group order - as ViewProviderGeoFeatureGroupExtension
+    does.  Other objects: see _featureChildren / _linkChildren."""
+    if obj is None or _depth > 50:
+        return []
+    cache = _modelChildCache
+    if cache is not None and obj in cache:
+        return cache[obj]   # links to links to ... would otherwise multiply
+    if _isPlainLink(obj):
+        kids = _linkChildren(obj, _depth)
+    elif _isDraftLink(obj):
+        kids = _draftLinkChildren(obj)
+    elif _hasExtension(obj, "App::GeoFeatureGroupExtension"):
+        members = [o for o in (getattr(obj, "Group", []) or []) if o is not None]
+        claimed = set()
+        for m in members:
+            if _hasExtension(m, "App::GeoFeatureGroupExtension"):
+                continue  # a sub-volume keeps its own children
+            if _isPlainLink(m):
+                claimed.update(_linkChildren(m, _depth + 1))
+            elif _isDraftLink(m):
+                claimed.update(_draftLinkChildren(m))
+            else:
+                claimed.update(_featureChildren(m))
+        kids = [m for m in members if m not in claimed]
+    else:
+        kids = _featureChildren(obj)
+    if cache is not None:
+        cache[obj] = kids
+    return kids
+
+
+def buildDocTree(worldObj=None):
     # _MODEL_DOCTREE_ : build childObjects from the document model, not the GUI
     # tree widget's selection.  claimChildren() is what populates the model tree
     # (including boolean Base/Tool and App::Part groups); walking it here makes
     # the export self-contained and re-runnable (the old code scraped
     # QTreeWidget.selectedItems(), which is empty/stale on a re-run).
+    # worldObj: the App::Part being exported.  Pass it - the GUI selection is
+    # only a fallback for old callers, and does not exist without the GUI.
+    # Without the GUI (or with GDML_MODEL_TREE=1) the children come from
+    # _modelChildren(), which reproduces claimChildren() from the document.
     global childObjects
     childObjects = {}  # dictionary of list of child objects for each object
     skippedTypes = ["App::Origin", "Sketcher::SketchObject", "Part::Compound"]
+    modelTree = _useModelTree()
 
     def childrenOf(obj):
+        if modelTree:
+            return _modelChildren(obj)
         kids = []
         try:
             vo = getattr(obj, "ViewObject", None)
@@ -2820,12 +3218,51 @@ def buildDocTree():
             childObjects[obj].append(child)
             addDaughters(child)
 
-    # world volume is the App::Part selected for export
-    sel = FreeCADGui.Selection.getSelection()
-    worldObj = sel[0] if sel else None
+    if worldObj is None and FreeCAD.GuiUp:
+        import FreeCADGui
+        sel = FreeCADGui.Selection.getSelection()
+        worldObj = sel[0] if sel else None
     if worldObj is None:
         return
-    addDaughters(worldObj)
+    global _modelChildCache
+    _modelChildCache = {} if modelTree else None
+    try:
+        addDaughters(worldObj)
+    finally:
+        _modelChildCache = None
+
+
+def _beginExport(first):
+    """Reset all module and class state an export uses, then build the tree
+    for the world volume `first`.  Called at the start of every export, so
+    the second export in a session gives the same file as the first."""
+    from .AssemblyHelper import AssemblyHelper
+    global AssemblyDict, usedGeant4Materials, usedReactorMaterials
+    global physVolStack, refPlacement
+
+    NameManager.init()
+    SolidExporter.init()
+    AutoTessellateExporter.shapesDict = {}
+    AssemblyHelper.maxWww = 0
+    AssemblyDict = {}
+    usedGeant4Materials = set()
+    usedReactorMaterials = set()
+    physVolStack = []
+    refPlacement = {}
+    # row indexes of the 'defines' and 'gdmlInfo' sheets: rebuild once per
+    # export from the document being exported (cheap, O(rows))
+    GDMLShared.invalidateDefineIndex()
+    GDMLShared.invalidateGdmlInfoIndex()
+    _savedViewCache.clear()
+    _placedPVnames.clear()
+    buildDocTree(first)
+    print(f"Export tree for {first.Label} "
+          f"({'document model' if _useModelTree() else 'GUI tree'}):")
+    for obj in childObjects:
+        s = ""
+        for child in childObjects[obj]:
+            s += child.Label + ", "
+        print(f"{obj.Label} [{s}]")
 
 
 def isContainer(obj):
@@ -3120,25 +3557,15 @@ def exportGDMLstructure(dirPath, fileName):
 def exportGDML(first, filepath, fileExt):
     from . import GDMLShared
     from sys import platform
-    from .AssemblyHelper import AssemblyHelper
 
     global zOrder
-    global AssemblyDict
-    AssemblyDict = {}
-    AssemblyHelper.maxWww = 0
-
-    global usedGeant4Materials
-    usedGeant4Materials = set()
-
-    global usedReactorMaterials
-    usedReactorMaterials = set()
-
-    global physVolStack
-    physVolStack = []
+    # every export starts from a clean state (names, exported solids,
+    # tessellation cache, assemblies, materials, tree) - see _beginExport
+    _beginExport(first)
 
     # GDMLShared.setTrace(True)
     GDMLShared.trace("exportGDML")
-    print(f"====> Start GDML Export 2.2 "
+    print(f"====> Start GDML Export 2.3 "
           f"(workbench {GDMLShared.workbenchVersion()})")
     branch = get_active_branch_name()
     print(f"branch: {branch}")
@@ -3212,20 +3639,8 @@ def exportGDML(first, filepath, fileExt):
 
 
 def exportGDMLworld(first, filepath, fileExt):
-    # global childObjects
-    # childObjects = {}  # dictionary of list of child objects for each object
-    # buildDocTree now creates global childObjects 
-
-    buildDocTree()  # creates global childObjects
-    NameManager.init()
-    SolidExporter.init()
-
-    # for debugging doc tree
-    for obj in childObjects:
-        s = ""
-        for child in childObjects[obj]:
-            s += child.Label + ", "
-        print(f"{obj.Label} [{s}]")
+    # exportGDML() resets the export state and builds the tree (childObjects)
+    # for `first` itself, so this works the same on every call
 
     if filepath.lower().endswith(".gdml"):
         # GDML Export
@@ -3235,11 +3650,18 @@ def exportGDMLworld(first, filepath, fileExt):
 
         vCount, lcount, gCount = countGDMLObj(first)
         if gCount > 1:
-            from .GDMLQtDialogs import showInvalidWorldVol
+            msg = (f"Invalid world volume {first.Label}: it must contain "
+                   "only one GDML object - nothing exported")
+            if FreeCAD.GuiUp:
+                from .GDMLQtDialogs import showInvalidWorldVol
 
-            showInvalidWorldVol()
+                showInvalidWorldVol()
+            GDMLLog.error(msg)
+            return False
         else:
             exportGDML(first, filepath, fileExt)
+            return True
+    return False
 
 
 def hexInt(f):
@@ -3334,9 +3756,10 @@ def scanForStl(first, gxml, path, flag):
             # Set Defaults
             colHex = "ff0000"
             mat = "G4Si"
-            if FreeCAD.GuiUp and hasattr(first, "ViewObject") and hasattr(first.ViewObject, "ShapeColor"):
+            vo = _viewData(first)
+            if vo is not None and hasattr(vo, "ShapeColor"):
                 # print(dir(first))
-                col = first.ViewObject.ShapeColor
+                col = vo.ShapeColor
                 colHex = hexInt(col[0]) + hexInt(col[1]) + hexInt(col[2])
                 print("===> Colour " + str(col) + " " + colHex)
                 mat = lookupColour(col)
@@ -3435,6 +3858,7 @@ def exportGEMC(first, path, flag):
     checkDirectory(cadPath)
     # Create gcard
     create_gcard(path, flag)
+    _beginExport(first)  # scanForStl walks the tree (childObjects)
     exportGXML(first, cadPath, flag)
     if flag is True:
         print("Create GDML directory")
@@ -3459,6 +3883,25 @@ def export(exportList, filepath):
     first = exportList[0]
     print(f"Export Volume: {first.Label}")
 
+    # Materials, defines, gdmlInfo and opticals are read from
+    # FreeCAD.ActiveDocument; make that the document being exported (scripts
+    # and freecadcmd can export a document that is not the active one).
+    prevDoc = FreeCAD.ActiveDocument
+    doc = getattr(first, "Document", None)
+    switched = doc is not None and prevDoc is not doc
+    if switched:
+        FreeCAD.setActiveDocument(doc.Name)
+    try:
+        return _export(first, filepath)
+    finally:
+        if switched and prevDoc is not None:
+            try:
+                FreeCAD.setActiveDocument(prevDoc.Name)
+            except Exception:
+                pass
+
+
+def _export(first, filepath):
     import os
 
     path, fileExt = os.path.splitext(filepath)
@@ -3475,7 +3918,7 @@ def export(exportList, filepath):
             from . import GDMLLog
             logPath = GDMLLog.start(filepath)
             try:
-                exportGDMLworld(first, filepath, fileExt)
+                return exportGDMLworld(first, filepath, fileExt)
             finally:
                 GDMLLog.stop()
                 if logPath is not None:
@@ -3486,11 +3929,16 @@ def export(exportList, filepath):
 
         else:
             print("Needs to be a Part for export")
-            from PySide import QtGui
+            if FreeCAD.GuiUp:
+                from PySide import QtGui
 
-            QtGui.QMessageBox.critical(
-                None, "Need to select a Part for export", "Need to select Part of GDML Volume to be exported \n\n Press OK to return"
-            )
+                QtGui.QMessageBox.critical(
+                    None, "Need to select a Part for export", "Need to select Part of GDML Volume to be exported \n\n Press OK to return"
+                )
+            else:
+                GDMLLog.error(f"{first.Label} is a {first.TypeId}, not the "
+                              "App::Part of a GDML volume - nothing exported")
+            return False
         # profiler.disable()
         # stats = pstats.Stats(profiler).sort_stats('cumtime')
         # stats.print_stats()
@@ -3511,6 +3959,120 @@ def export(exportList, filepath):
 
     elif fileExt == ".GEMC":
         exportGEMC(first, path, True)
+
+def _isPartFeature(obj):
+    try:
+        return obj.isDerivedFrom("Part::Feature")
+    except Exception:
+        return False
+
+
+def _isTessellatableFeature(obj):
+    """A Part feature (Part::Feature, Part::MultiCommon, PartDesign::Body,
+    ...) whose shape holds at least one solid - exported tessellated when
+    there is no exporter for its type.  Not App::Part / links / 2D objects."""
+    if not _isPartFeature(obj) or obj.TypeId in SolidExporter.solidExporters:
+        return False
+    if isMultiPlacement(obj):
+        # Part::Mirroring is written as a reflected placement of its source
+        # (processMultiPlacement), not as a solid of its own
+        return False
+    try:
+        if obj.isDerivedFrom("Part::Part2DObject"):
+            return False
+        shape = obj.Shape
+        return (not shape.isNull()) and len(shape.Solids) > 0
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------------------
+#  Export without the GUI (scripts, macros, freecadcmd)
+# ---------------------------------------------------------------------------
+
+def findWorld(doc, world=None):
+    """The GDML world volume of doc: the App::Part labelled or named `world`,
+    or, when world is None, the document's only root App::Part."""
+    if world is not None and not isinstance(world, str):
+        return world
+    if world is not None:
+        found = [o for o in doc.Objects
+                 if o.TypeId == "App::Part" and world in (o.Label, o.Name)]
+        if not found:
+            raise ValueError(f"{doc.Name}: no App::Part labelled or named '{world}'")
+        return found[0]
+    roots = [o for o in doc.RootObjects if o.TypeId == "App::Part"]
+    if len(roots) != 1:
+        labels = ", ".join(o.Label for o in roots) or "none"
+        raise ValueError(f"{doc.Name}: expected one root App::Part (the world "
+                         f"volume), found {len(roots)} ({labels}) - say which")
+    return roots[0]
+
+
+def exportWorld(world, filepath):
+    """Export the GDML volume `world` (an App::Part, normally the world
+    volume) and everything in it to filepath: .gdml, .GDML (a directory of
+    per-section files) or .xml (solids and structure).
+
+    Does not use the GUI selection and works without the GUI.  Each call
+    starts from a clean state, so repeated exports in one session give the
+    same file.  Returns the path written; raises ValueError for bad arguments
+    and RuntimeError if the exporter refused (details in <file>.gdml.log)."""
+    filepath = os.path.abspath(os.path.expanduser(str(filepath)))
+    if getattr(world, "TypeId", None) != "App::Part":
+        raise ValueError("world must be the App::Part of a GDML volume, got "
+                         f"{getattr(world, 'TypeId', type(world).__name__)}")
+    base, ext = os.path.splitext(filepath)
+    if ext.lower() not in (".gdml", ".xml"):
+        raise ValueError(f"{filepath}: extension must be .gdml, .GDML or .xml")
+    if ext == ".GDML":
+        name = os.path.basename(base)
+        target = os.path.join(base, name + ".gdml")
+    else:
+        target = filepath
+    ok = export([world], filepath)
+    if ok is False or not os.path.isfile(target):
+        raise RuntimeError(f"GDML export of {world.Label} did not write "
+                           f"{target} - see the Report view / "
+                           f"{os.path.basename(filepath)}.log")
+    return target
+
+
+def exportDocument(docPath, filepath, world=None, viewData=True, close=True):
+    """Open a saved FreeCAD document and export its world volume - for
+    freecadcmd and scripts:
+
+        from freecad.gdml.exportGDML import exportDocument
+        exportDocument("/path/in.FCStd", "/path/out.gdml")
+
+    (CommandLine/fcstd2gdml.py wraps this for the command line.)
+
+    world: label or name of the App::Part to export; default the document's
+    only root App::Part.  viewData: without the GUI, use the view data saved
+    in the file (shape colours, mesh deviation), as a GUI export would;
+    False: no colours, Part's default deviation.  The document is not
+    recomputed (as when opened in the GUI) and is closed afterwards if this
+    call opened it.  Returns the path written."""
+    docPath = os.path.realpath(os.path.expanduser(str(docPath)))
+    if not os.path.isfile(docPath):
+        raise ValueError(f"{docPath}: no such file")
+    global _useSavedViewData
+    doc = None
+    for d in FreeCAD.listDocuments().values():
+        if d.FileName and os.path.realpath(d.FileName) == docPath:
+            doc = d
+            break
+    opened = doc is None
+    if opened:
+        doc = FreeCAD.openDocument(docPath)
+    _useSavedViewData = bool(viewData)
+    try:
+        return exportWorld(findWorld(doc, world), filepath)
+    finally:
+        _useSavedViewData = True
+        if opened and close:
+            FreeCAD.closeDocument(doc.Name)
+
 
 #
 # -------------------------------------------------------------------------------------------------------
@@ -3554,6 +4116,7 @@ class SolidExporter:
         "GDMLXtru": "GDMLXtruExporter",
         "Mesh::Feature": "GDMLMeshExporter",
         "Part::MultiFuse": "MultiFuseExporter",
+        "Part::MultiCommon": "MultiCommonExporter",
         "Part::Extrusion": "ExtrusionExporter",
         "Part::Revolution": "RevolutionExporter",
         "Part::Box": "BoxExporter",
@@ -3605,7 +4168,8 @@ class SolidExporter:
         else:
             # Munther REVIEW
             #return obj1.TypeId in SolidExporter.solidExporters
-            return obj.TypeId in SolidExporter.solidExporters
+            return (obj.TypeId in SolidExporter.solidExporters
+                    or _isTessellatableFeature(obj))
 
 
 
@@ -3650,8 +4214,18 @@ class SolidExporter:
                                                    # we need to pass through all the specialized exporters
                                                    # before we fall back to tessellation
             return AutoTessellateExporter(obj)
+        elif _isTessellatableFeature(obj):
+            # a Part feature with no exporter of its own (a plain Part::Feature
+            # from STEP/IGES, a PartDesign Body, ...) used
+            # to be dropped silently; export its solid tessellated
+            GDMLLog.info(f"{obj.Label} ({obj.TypeId}) exported as a "
+                         "tessellated solid")
+            return AutoTessellateExporter(obj)
         else:
             print(f"{obj.Label} does not have a Solid Exporter")
+            if _isPartFeature(obj):
+                GDMLLog.warning(f"{obj.Label} ({obj.TypeId}) not exported: "
+                                "it has no solid")
             return None
 
     def __init__(self, obj):
@@ -3767,9 +4341,7 @@ class CloneExporter(SolidExporter):
             ET.SubElement(nodeXML, "solid", {"ref": volRef})
             exportPosition(nodeName, nodeXML, exporter.position())
             rot = FreeCAD.Rotation(exporter.rotation())
-            # for reasons that I don't understand, in booleans and multiunions
-            # angle is NOT reversed, so undo reversal of exportRotation
-            exportRotation(nodeName, nodeXML, rot, invertRotation=False)
+            exportSolidRotation(nodeName, nodeXML, rot)
 
         self._exportScaled()
 
@@ -4095,9 +4667,7 @@ class BooleanExporter(SolidExporter):
                 pos = (xexpr, yexpr, zexpr)
 
             exportPosition(toolObj.Name, boolXML, pos)
-            # For booleans, gdml want actual rotation, not reverse
-            # processRotation export negative of rotation angle(s)
-            exportRotation(toolObj.Name, boolXML, rot, invertRotation=False)
+            exportSolidRotation(toolObj.Name, boolXML, rot)
         self._exportScaled()
 
 
@@ -4820,10 +5390,125 @@ class MultiFuseExporter(SolidExporter):
                 multUnion, "multiUnionNode", {"name": "node-" + str(num)}
             )
             ET.SubElement(node, "solid", {"ref": exp.name()})
-            processPlacement(exp.name(), node, exp.placement())
+            exportPosition(exp.name(), node, exp.placement().Base)
+            exportSolidRotation(exp.name(), node, exp.placement().Rotation)
             num += 1
 
         GDMLShared.trace("Return MultiFuse")
+        self._exportScaled()
+
+
+class MultiCommonExporter(SolidExporter):
+    """Part::MultiCommon as CSG.  FreeCAD 26.x (OCC's Boolean with one
+    argument and several tools) gives the first shape's common with the
+    union of the others - MultiCommon test: Sphere * (Cylinder + Cube),
+    110.6 mm^3 - where the common of all three is 15.1 mm^3.  Write what
+    FreeCAD computed: the chain s0 * s1 * s2 ..., or s0 * (s1 + s2 + ...),
+    whichever has the object's volume; if neither, the shape tessellated.
+    Each solid is placed relative to the first, as BooleanExporter places a
+    Tool, and the result has the first shape's frame.  (It had no exporter,
+    so the volume was left out.)"""
+
+    def __init__(self, obj):
+        super().__init__(obj)
+        self.shapeExporters = []
+        skipped = False
+        for shape in obj.Shapes:
+            exporter = SolidExporter.getExporter(shape)
+            if exporter is None:
+                GDMLLog.warning(f"{obj.Label}: {shape.Label} has no exporter")
+                skipped = True
+                continue
+            self.shapeExporters.append(exporter)
+        self._tess = None
+        self.mode = "common"
+        if skipped or not self.shapeExporters:
+            self.mode = "tessellate"
+        elif len(self.shapeExporters) > 2:
+            self.mode = self._freecadMode()
+        if self.mode == "tessellate":
+            self._tess = AutoTessellateExporter(obj)
+            self._placement = self._tess.placement()
+            GDMLLog.info(f"{obj.Label}: MultiCommon exported tessellated")
+        else:
+            self._placement = obj.Placement * self.shapeExporters[0].placement()
+
+    def _freecadMode(self):
+        try:
+            shapes = [e.obj.Shape for e in self.shapeExporters]
+            target = self.obj.Shape.Volume
+            tol = 1e-4 * max(abs(target), 1e-6)
+            allCommon = shapes[0]
+            for sh in shapes[1:]:
+                allCommon = allCommon.common(sh)
+            if abs(allCommon.Volume - target) <= tol:
+                return "common"
+            tools = shapes[1]
+            for sh in shapes[2:]:
+                tools = tools.fuse(sh)
+            if abs(shapes[0].common(tools).Volume - target) <= tol:
+                return "firstWithUnion"
+            return "tessellate"
+        except Exception as e:
+            GDMLLog.warning(f"{self.obj.Label}: could not check the MultiCommon result ({e})")
+            return "tessellate"
+
+    def position(self):
+        return self._placement.Base
+
+    def rotation(self):
+        return self._placement.Rotation
+
+    def placement(self):
+        return self._placement
+
+    def _boolean(self, tag, name, first, firstPlacement, second, secondPlacement):
+        """<tag name> of solid names first and second, second placed by
+        secondPlacement relative to firstPlacement."""
+        xml = ET.SubElement(solids, tag, {"name": name})
+        ET.SubElement(xml, "first", {"ref": first})
+        ET.SubElement(xml, "second", {"ref": second.name()})
+        rel = invPlacement(firstPlacement) * secondPlacement
+        exportPosition(second.obj.Name, xml, rel.Base)
+        exportSolidRotation(second.obj.Name, xml, rel.Rotation)
+
+    def export(self):
+        if self.exported():
+            return
+        super().export()
+        if self._tess is not None:
+            self._tess.export()
+            self._name = self._tess.name()
+            return
+        exporters = self.shapeExporters
+        for exporter in exporters:
+            exporter.export()
+        if len(exporters) == 1:
+            # one shape: the common is the shape itself
+            self._name = exporters[0].name()
+            return
+        p0 = exporters[0].placement()
+        if self.mode == "firstWithUnion":
+            # union of the tools in the first tool's frame, then the common
+            p1 = exporters[1].placement()
+            unionRef = exporters[1].name()
+            for i, exporter in enumerate(exporters[2:], start=2):
+                name = f"{self.name()}_u{i}"
+                self._boolean("union", name, unionRef, p1, exporter, exporter.placement())
+                unionRef = name
+            xml = ET.SubElement(solids, "intersection", {"name": self.name()})
+            ET.SubElement(xml, "first", {"ref": exporters[0].name()})
+            ET.SubElement(xml, "second", {"ref": unionRef})
+            rel = invPlacement(p0) * p1
+            exportPosition(exporters[1].obj.Name, xml, rel.Base)
+            exportSolidRotation(exporters[1].obj.Name, xml, rel.Rotation)
+        else:
+            firstRef = exporters[0].name()
+            for i, exporter in enumerate(exporters[1:], start=1):
+                last = i == len(exporters) - 1
+                name = self.name() if last else f"{self.name()}_{i}"
+                self._boolean("intersection", name, firstRef, p0, exporter, exporter.placement())
+                firstRef = name
         self._exportScaled()
 
 
@@ -4874,7 +5559,7 @@ class OrthoArrayExporter(SolidExporter):
                 },
             )
             if baseRotation.Angle != 0:
-                exportRotation(self.name(), nodeXML, baseRotation, invertRotation=False)
+                exportSolidRotation(self.name(), nodeXML, baseRotation)
 
         self._exportScaled()
 
@@ -4961,7 +5646,7 @@ class PathArrayExporter(SolidExporter):
             )
             ET.SubElement(nodeXML, "solid", {"ref": volRef})
             exportPosition(nodeName, nodeXML, pos)
-            exportRotation(nodeName, nodeXML, rot)
+            exportSolidRotation(nodeName, nodeXML, rot)
         self._exportScaled()
 
 
@@ -5094,6 +5779,64 @@ class ClosedCurve:
         return circle
 
 
+def _keepVolume():
+    """Preference: move the vertices of a discretised curve so the polygon
+    keeps the area under the curve (default on)."""
+    params = FreeCAD.ParamGet("User parameter:BaseApp/Preferences/Mod/GDML")
+    return params.GetBool("discretiseKeepVolume", True)
+
+
+def _curvePointNear(edge, p):
+    """Point of edge's curve nearest p."""
+    try:
+        curve = edge.Curve
+        return curve.value(curve.parameter(p))
+    except Exception:
+        return edge.distToShape(Part.Vertex(p))[1][0][0]
+
+
+def _volumeKeepingPoints(edge, pts):
+    """Vertices for the polygon that replaces a curved edge in an xtru or a
+    genericPolycone.
+
+    edge.discretize() puts every vertex on the curve, so each chord cuts off
+    the segment between it and the curve: about 2/3 x chord x sagitta, always
+    on the same side.  With the default 0.5 % deviation that is 1-3 % of the
+    area of a curved profile (extrudeLimitation-1: -1.4 %, extrudedParabola-2:
+    +2.7 % volume against FreeCAD).  Each interior vertex is moved by a third
+    of the bulge vectors (chord midpoint to curve) of its two chords, which
+    puts the lost segments back; the error drops to about 0.02 % with the
+    same number of vertices.  The end vertices stay where they are, so the
+    polygon still joins the neighbouring edges, and two solids that share a
+    curve still share its polygon.  Vertices can then lie up to 2/3 of the
+    deflection outside the curve.  Preference discretiseKeepVolume (default
+    True) turns this off.
+    """
+    if len(pts) < 2 or not _keepVolume():
+        return pts
+    closed = (pts[0] - pts[-1]).Length < 1e-9
+    mids = [(pts[k] + pts[k + 1]) * 0.5 for k in range(len(pts) - 1)]
+    bulge = [_curvePointNear(edge, m) - m for m in mids]
+    n = len(pts)
+    if closed:
+        u = n - 1          # pts[-1] repeats pts[0]
+        out = [pts[i] + (bulge[i - 1] + bulge[i % u]) * (1.0 / 3.0) for i in range(u)]
+        return out + [out[0]]
+    if n == 2:
+        # one chord: add a vertex that makes the triangle's area the segment's
+        return [pts[0], mids[0] + bulge[0] * (4.0 / 3.0), pts[1]]
+    out = [pts[0]]
+    for i in range(1, n - 1):
+        w = (bulge[i - 1] + bulge[i]) * (1.0 / 3.0)
+        if i == 1:            # the fixed end vertex can not take its share
+            w = w + bulge[0] * (1.0 / 3.0)
+        if i == n - 2:
+            w = w + bulge[n - 2] * (1.0 / 3.0)
+        out.append(pts[i] + w)
+    out.append(pts[-1])
+    return out
+
+
 class RevolvedClosedCurve(ClosedCurve):
     def __init__(self, name, edgelist, angle, axis):
         super().__init__(name, edgelist)
@@ -5111,7 +5854,7 @@ class RevolvedClosedCurve(ClosedCurve):
         deflection = Deviation * radialExtent(self.edgeList)
         print(f"Deflection = {deflection}")
         edge = self.edgeList[0]
-        return edge.discretize(Deflection=deflection)
+        return _volumeKeepingPoints(edge, edge.discretize(Deflection=deflection))
 
 
 class RevolvedCircle(RevolvedClosedCurve):
@@ -5207,11 +5950,23 @@ def sortEdgelistsByFaceArea(listoflists):
 
 
 # return maxRadialdistance - minRadialDistance
+def _geomBoundBox(shape):
+    """Bounding box from the geometry alone.  OpenCascade uses a shape's
+    display mesh when it has one (anything the GUI has drawn, e.g. a visible
+    sketch) and the curve's control points otherwise, so shape.BoundBox - and
+    the discretisation deflection built on it - depended on what was shown.
+    A copy without the mesh gives the same box in every session, GUI or not."""
+    try:
+        return shape.copy(True, False).BoundBox   # copyGeom, no copyMesh
+    except Exception:
+        return shape.BoundBox
+
+
 def radialExtent(edges, axis=Vector(0, 0, 1)):
     rmin = sys.float_info.max
     rmax = -sys.float_info.max
     for e in edges:
-        b = e.BoundBox
+        b = _geomBoundBox(e)
         for i in range(0, 8):  # loop over box boundaries
             v = b.getPoint(i)
             radialVector = v - v.dot(axis) * axis
@@ -5383,10 +6138,12 @@ class RevolutionExporter(SolidExporter):
         revolveCenter = revolveObj.Base
 
         # Fractional deviation
-        if FreeCAD.GuiUp and hasattr(revolveObj, "ViewObject"):
-            Deviation = revolveObj.ViewObject.Deviation / 100.0
+        vo = _viewData(revolveObj)
+        if vo is not None and hasattr(vo, "Deviation"):
+            Deviation = vo.Deviation / 100.0
         else:
-            Deviation = 0.001  # FreeCAD default fractional deviation
+            # nothing saved either: the Part default a new one would get
+            Deviation = _partDeviation()[0] / 100.0
 
         # rotation to take revolve direction to z -axis
         rot_dir_to_z = FreeCAD.Rotation(axis, Vector(0, 0, 1))
@@ -5551,9 +6308,9 @@ class ExtrudedClosedCurve(ClosedCurve):
     def discretize(self):
         global Deviation
         edge = self.edgeList[0]
-        deflection = Deviation * edge.BoundBox.DiagonalLength
+        deflection = Deviation * _geomBoundBox(edge).DiagonalLength
         print(f"Deflection = {deflection}")
-        return edge.discretize(Deflection=deflection)
+        return _volumeKeepingPoints(edge, edge.discretize(Deflection=deflection))
 
 
 class ExtrudedCircle(ExtrudedClosedCurve):
@@ -6156,10 +6913,12 @@ class ExtrusionExporter(SolidExporter):
         super().__init__(extrudeObj)
         self.sketchObj = extrudeObj.Base
         self.lastName = self.obj.Label  # initial name: might be modified later
-        if FreeCAD.GuiUp and hasattr(self.obj, "ViewObject"):
-            Deviation = self.obj.ViewObject.Deviation / 100.0
+        vo = _viewData(self.obj)
+        if vo is not None and hasattr(vo, "Deviation"):
+            Deviation = vo.Deviation / 100.0
         else:
-            Deviation = 0.001  # FreeCAD default fractional deviation
+            # nothing saved either: the Part default a new one would get
+            Deviation = _partDeviation()[0] / 100.0
         # generate the positions that get computed during export
         self.export(doExport=False)
 
@@ -6378,13 +7137,15 @@ class AutoTessellateExporter(SolidExporter):
         else:
             AutoTessellateExporter.shapesDict[shape] = self.name()
 
-        if FreeCAD.GuiUp and hasattr(self.obj, "ViewObject"):
-            viewObject = self.obj.ViewObject
+        viewObject = _viewData(self.obj)
+        if viewObject is not None and hasattr(viewObject, "Deviation"):
             deflection = viewObject.Deviation
-            angularDeflection = math.radians(viewObject.AngularDeflection)
+            angularDeflection = math.radians(
+                getattr(viewObject, "AngularDeflection", 28.5))
         else:
-            deflection = 0.1        # sensible default: 0.1 mm linear deflection
-            angularDeflection = math.radians(28.5)  # FreeCAD default angular deflection
+            # nothing saved either: the Part defaults a new one would get
+            deflection, angDeg = _partDeviation()
+            angularDeflection = math.radians(angDeg)
         mesh = MeshPart.meshFromShape(Shape=shape, LinearDeflection=deflection,
                                       AngularDeflection=angularDeflection, Relative=False)
 
@@ -6457,7 +7218,7 @@ class AutoTessellateExporter(SolidExporter):
         # I am not sure which is faster, moment of inertial calculation or volume calculation
         # I Shape.Volume is calculated in C it is probably faster than CM and should be done first
         # But I don't know for sure
-        if (shp1.Volume - shp2.Volume) > 1e-6:
+        if abs(shp1.Volume - shp2.Volume) > 1e-6:
             return False
 
         # Test 4, same moments of inertia
@@ -6478,16 +7239,13 @@ class AutoTessellateExporter(SolidExporter):
         # small
 
         # Test 4
-        nsamples = int(len(verts1)/10) + 1
-        sampled = set()   # to avoid sampling same point twice we keep track of already sampled points
-        if nsamples >= len(pts1):
-            nsamples = len(pts1)
-
-        while len(sampled) < nsamples:
-            index = random.randint(0, nsamples-1)
+        # Evenly spaced sample (was random.randint, which made the result -
+        # and so the exported file - differ from run to run)
+        nsamples = min(int(len(verts1)/10) + 1, len(pts1))
+        step = max(1, len(pts1) // max(nsamples, 1))
+        for index in range(0, len(pts1), step):
             if (pts2[index]-pts1[index]).Length > 1e-04:
                 return False
-            sampled.add(index)
 
         return True
 

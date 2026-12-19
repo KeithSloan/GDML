@@ -42,7 +42,7 @@ Viewing CERN's LHCb Velo detector geometry:
 - **View and navigate** volume hierarchies with display mode cycling (solid / wireframe / hidden)
 - **Create** GDML geometry from scratch using native GDML solid types within FreeCAD
 - **Edit** solid parameters, materials, placements, and rotations interactively
-- **Export** to GDML for use in Monte Carlo simulations
+- **Export** to GDML for use in Monte Carlo simulations, from the GUI or (beta) from the command line (`freecadcmd`)
 - **Tessellate** complex CAD shapes for GDML using FreeCAD's built-in mesher or [Gmsh](https://gmsh.info)
 - **Convert** between GDML and STEP/STL/OBJ for exchange with mechanical CAD tools
 - **FEM preparation** — create compound objects and material assignments for finite element analysis
@@ -208,6 +208,21 @@ All standard GDML primitives are supported on import, including all solids used 
 
 Objects that do not map to a GDML primitive are automatically tessellated on export. Planar objects produce 3- or 4-vertex facets; curved objects are meshed to triangular facets.
 
+Other FreeCAD objects:
+
+- **Booleans** (Cut, Fuse, Common, MultiFuse, MultiCommon) become GDML
+  boolean solids or a `multiUnion`. A MultiCommon is written as the solid
+  FreeCAD shows (FreeCAD 26.3 intersects the first shape with the union of
+  the others).
+- **Mirror** (Part Mirroring) becomes a placement with a reflection.
+- **Draft arrays** (ortho, polar, path, point, link arrays) and **clones**
+  become a `multiUnion`; an array of Parts becomes one placement per element.
+- **Extrusions and revolutions** of sketches: curved edges are replaced by
+  straight segments placed so the area (and so the volume) stays the same.
+  To place the segment ends on the curve instead (as before 2.2.18), set the
+  boolean parameter `discretiseKeepVolume` to false in
+  `BaseApp/Preferences/Mod/GDML` (Tools → Edit parameters).
+
 ### Exporting to GDML
 
 1. Select the **World Volume** in the tree (default name: `WorldVol`)
@@ -218,6 +233,56 @@ Objects that do not map to a GDML primitive are automatically tessellated on exp
 Warnings and errors from the export appear in the Report View and are also
 written to `<file>.gdml.log` beside the exported file (turn off with the GDML
 preference `ExportLogFile`).
+
+Exporting again in the same FreeCAD session gives the same file: every export
+starts from a clean state. (Before 2.2.18 a second export could lose
+tessellated solids, and only a FreeCAD restart fixed it.) To export without
+the GUI, see [Export without the GUI](#export-without-the-gui).
+
+### Export without the GUI
+
+> **Beta** - new in GDML export 2.3 (workbench 2.2.18). Tested with the
+> test collection on branch [`test_FC_26.3`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_26.3): on FreeCAD 26.3 the
+> headless export of each of its 80 FreeCAD files is byte-for-byte the same
+> as the GUI export, and exporting it a second time gives the same file.
+> Please report any document where the two differ.
+
+A saved document can be exported to GDML with `freecadcmd` (FreeCAD's
+command-line program), for batch runs and CI. The files are given in
+environment variables, because `freecadcmd` tries to open any file named on
+its own command line:
+
+```bash
+GDML_IN=~/designs/detector.FCStd GDML_OUT=~/designs/detector.gdml \
+    /Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd \
+    /path/to/GDML/CommandLine/fcstd2gdml.py
+```
+
+`GDML_WORLD=<label>` picks the world volume when the document has more than
+one root App::Part. From Python (a macro, a script, or `freecadcmd`):
+
+```python
+from freecad.gdml import exportGDML
+exportGDML.exportWorld(world, "~/out.gdml")              # an open document
+exportGDML.exportDocument("~/in.FCStd", "~/out.gdml")     # a saved file
+```
+
+Neither uses the GUI selection. Without the GUI the export works out the
+volume tree from the document itself (what the tree view shows) and reads the
+shape colours and mesh deviation saved in the `.FCStd` (Part's defaults for
+anything not saved). Every export,
+with or without the GUI, starts from a clean state, so exporting again in the
+same session gives the same file.
+
+### Known FreeCAD issue: scaled tori
+
+FreeCAD 26.3 (OpenCASCADE 8.0.2) scales a torus whose tube section runs from
+-180° to 180° uniformly when asked for a non-uniform scale, for example a
+Draft Clone with Scale (2.5, 1, 1): the result is scaled by the cube root of
+2.5 on every axis, with no warning
+([FreeCAD #35168](https://github.com/FreeCAD/FreeCAD/issues/35168)). GDML
+tori are built with a 0° to 360° section from 2.2.18 and are not affected;
+other tori built with a -180° to 180° section may be.
 
 ### Materials export/import
 
@@ -327,7 +392,7 @@ gd.exportGDML("~/demo.gdml")               # grows the world box to fit
   they write has not yet been loaded into Geant4.
 - `print(gd.apiSummary())` lists every function; `help(gd.makeCone)` shows
   its parameters.
-- `exportGDML` needs FreeCAD running with its GUI.
+- `exportGDML` works with or without the GUI (see [Export without the GUI](#export-without-the-gui)).
 
 **Trying it out** — after installing or updating the workbench with the
 Addon Manager, paste this line into the FreeCAD Python console
@@ -444,7 +509,7 @@ If this workbench contributed to published research, please cite it:
 **Testing** (see [TESTING.md](TESTING.md)):
 - [x] FreeCAD 1.1.3, with Geant4 centre-of-mass comparison
 - [x] FreeCAD 1.1.4
-- [ ] FreeCAD 26.3
+- [x] FreeCAD 26.3, with Geant4 centre-of-mass comparison (79 of 80 match; Sweep differs by its tessellation) - test repo branch [`test_FC_26.3`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_26.3)
 
 **Workbench:**
 - [ ] Dialog for setting initial GDML object parameter values
@@ -474,10 +539,17 @@ If this workbench contributed to published research, please cite it:
 
 Every release is tested against the
 [FreeCAD_GDML_Test_Collection](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection):
-each test file is opened, exported to GDML and its centre of mass computed,
-then each export is loaded into Geant4 and the volumes and centres of mass
-are compared with FreeCAD's. How to run it, the FreeCAD 1.1.3 results and the
-open items are in [TESTING.md](TESTING.md).
+each test file is opened, exported to GDML (with and without the GUI, and
+twice in one session) and its centre of mass computed, then each export is
+loaded into Geant4 and the volumes and centres of mass are compared with
+FreeCAD's. Each FreeCAD version has its own branch of the test repo, holding
+the test files re-saved with that version and its baselines; FreeCAD 26.3 is
+tested on [`test_FC_26.3`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_26.3). How to run it, the results for each FreeCAD
+version and the open items are in [TESTING.md](TESTING.md).
+
+The centre-of-mass script is `Macros/calcCenterOfMass.py` (a copy is in
+`Utils/`): run it as a FreeCAD macro with the world volume selected. It is
+the same file the test collection uses; keep the copies identical.
 
 ---
 
