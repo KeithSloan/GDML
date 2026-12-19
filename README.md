@@ -254,6 +254,7 @@ When a feature is considered stable it moves out of this section.
 |---------|---------------|--------|
 | [Shapes2GDML](#shapes2gdml) | **GDML → Analyse Shape → GDML** | GDML export to Geant4 untested |
 | [Scripting API](#scripting-api) | Python: `freecad.gdml.GDMLDesign` | New in 2.2.11; not yet tested by users or checked in Geant4 |
+| [Export without the GUI](#export-without-the-gui) | `freecadcmd` + `CommandLine/fcstd2gdml.py`, or `exportGDML.exportWorld()` | New in export 2.3; not yet tested by users |
 | [OpenMC export](#openmc-export) | **File → Export → OpenMC (\*.xml)** | Alpha: basic geometry and materials |
 
 ### Shapes2GDML
@@ -327,7 +328,7 @@ gd.exportGDML("~/demo.gdml")               # grows the world box to fit
   they write has not yet been loaded into Geant4.
 - `print(gd.apiSummary())` lists every function; `help(gd.makeCone)` shows
   its parameters.
-- `exportGDML` needs FreeCAD running with its GUI.
+- `exportGDML` works with or without the GUI (see [Export without the GUI](#export-without-the-gui)).
 
 **Trying it out** — after installing or updating the workbench with the
 Addon Manager, paste this line into the FreeCAD Python console
@@ -340,6 +341,38 @@ import os, freecad.gdml as g; exec(open(os.path.join(os.path.dirname(g.__file__)
 It opens a new document, builds every solid type, a boolean and an assembly
 with copies, exports a GDML file to your temp folder and prints PASS/FAIL
 lines. Please include that output when reporting a problem.
+
+### Export without the GUI
+
+> **Untested by users:** new in GDML export 2.3. Compare the output with a
+> GUI export of the same document before relying on it.
+
+A saved document can be exported to GDML with `freecadcmd` (FreeCAD's
+command-line program), for batch runs and CI. The files are given in
+environment variables, because `freecadcmd` tries to open any file named on
+its own command line:
+
+```bash
+GDML_IN=~/designs/detector.FCStd GDML_OUT=~/designs/detector.gdml \
+    /Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd \
+    /path/to/GDML/CommandLine/fcstd2gdml.py
+```
+
+`GDML_WORLD=<label>` picks the world volume when the document has more than
+one root App::Part. From Python (a macro, a script, or `freecadcmd`):
+
+```python
+from freecad.gdml import exportGDML
+exportGDML.exportWorld(world, "~/out.gdml")              # an open document
+exportGDML.exportDocument("~/in.FCStd", "~/out.gdml")     # a saved file
+```
+
+Neither uses the GUI selection. Without the GUI the export works out the
+volume tree from the document itself (what the tree view shows), loads the
+view data saved in the file so shape colours are exported, and uses Part's
+default mesh deviation for objects that have no saved view data. Every export,
+with or without the GUI, starts from a clean state, so exporting again in the
+same session gives the same file.
 
 ### OpenMC export
 

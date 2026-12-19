@@ -81,6 +81,18 @@ AT_ONLY='Loft*,arrayTest-1.FCStd' autotest/run_versions.sh   # a few files
 autotest/run_geant4.sh autotest_results/<run>
 ```
 
+### Repeated and headless export (GDML export 2.3)
+
+```bash
+# freecadcmd: two exports in a row, two documents, a saved file - same bytes
+FREECAD_EXECUTABLE=/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd \
+    python3 -m unittest freecad/gdml/tests/export_rerun/test_export_rerun.py
+```
+
+In the FreeCAD GUI, `freecad/gdml/tests/export_rerun/gui_compare.py` exports
+the active document (or every `.gdml` in a folder) twice with the GUI tree
+and once with the tree used without the GUI, and lists any difference.
+
 ### Geant4 for the comparison
 
 conda-forge has Geant4 with its data sets (macOS arm64 and Linux):
