@@ -1374,6 +1374,7 @@ class SurfaceManager:
                         candSet2,
                     )
         SurfaceManager.dropDanglingBorderSurfaces()
+        SurfaceManager.findableBorderPhysvols()
 
     @staticmethod
     def dropDanglingBorderSurfaces():
@@ -1392,6 +1393,48 @@ class SurfaceManager:
                     f"{', '.join(missing)} is not in the export (volume not "
                     f"exported, e.g. exportFlag False)")
                 structure.remove(bs)
+
+    @staticmethod
+    def findableBorderPhysvols():
+        """Work around a Geant4 GDML reader problem.  A physvol inside a
+        <volume> is created as '<volume>_PV' and then renamed to its GDML
+        name, which marks G4PhysicalVolumeStore's name map stale; but the
+        next volume registered (an assembly imprint, say) marks the map valid
+        again without rebuilding it, so a border surface naming that physvol
+        aborts with "Referenced physvol ... was not found"
+        (COG_Expanded_simple_array: PV_Det001 inside Obj001, Obj001 placed
+        by an assembly).  A physvol whose GDML name is '<volume>_PV' is never
+        renamed, so it is always found: give a referenced physvol that name
+        when its volume is placed only there and the name is free."""
+        refs = {r.get("ref") for bs in structure.findall("bordersurface")
+                for r in bs.findall("physvolref")}
+        if not refs:
+            return
+        allNames = [pv.get("name") for pv in structure.iter("physvol")]
+        inVolumes = {}      # physvol name -> (element, volumeref)
+        placements = {}     # volumeref -> number of physvols in <volume>s
+        for vol in structure.findall("volume"):
+            for pv in vol.findall("physvol"):
+                vr = pv.find("volumeref")
+                if vr is None:
+                    continue
+                lv = vr.get("ref")
+                placements[lv] = placements.get(lv, 0) + 1
+                inVolumes[pv.get("name")] = (pv, lv)
+        for ref in sorted(r for r in refs if r in inVolumes):
+            pv, lv = inVolumes[ref]
+            newName = f"{lv}_PV"
+            if ref == newName or placements.get(lv, 0) != 1 \
+                    or newName in allNames:
+                continue
+            pv.set("name", newName)
+            allNames.append(newName)
+            for bs in structure.findall("bordersurface"):
+                for r in bs.findall("physvolref"):
+                    if r.get("ref") == ref:
+                        r.set("ref", newName)
+            GDMLLog.info(f"physvol {ref} written as {newName} so that "
+                         "Geant4 can find it for its border surface")
 
 
 def printListObj(name, listArg):
@@ -3912,6 +3955,10 @@ def _isTessellatableFeature(obj):
     there is no exporter for its type.  Not App::Part / links / 2D objects."""
     if not _isPartFeature(obj) or obj.TypeId in SolidExporter.solidExporters:
         return False
+    if isMultiPlacement(obj):
+        # Part::Mirroring is written as a reflected placement of its source
+        # (processMultiPlacement), not as a solid of its own
+        return False
     try:
         if obj.isDerivedFrom("Part::Part2DObject"):
             return False
@@ -5334,25 +5381,59 @@ class MultiFuseExporter(SolidExporter):
 
 
 class MultiCommonExporter(SolidExporter):
-    """Part::MultiCommon - the common volume of all its Shapes - as a chain
-    of <intersection>s: ((s0 * s1) * s2) * ...  Each later shape is placed
-    relative to the first, as BooleanExporter places a Tool, and the result
-    has the first shape's frame.  (It had no exporter, so the volume was
-    left out: MultiCommon test, 60 % of the FreeCAD volume missing.)"""
+    """Part::MultiCommon as CSG.  FreeCAD 26.x (OCC's Boolean with one
+    argument and several tools) gives the first shape's common with the
+    union of the others - MultiCommon test: Sphere * (Cylinder + Cube),
+    110.6 mm^3 - where the common of all three is 15.1 mm^3.  Write what
+    FreeCAD computed: the chain s0 * s1 * s2 ..., or s0 * (s1 + s2 + ...),
+    whichever has the object's volume; if neither, the shape tessellated.
+    Each solid is placed relative to the first, as BooleanExporter places a
+    Tool, and the result has the first shape's frame.  (It had no exporter,
+    so the volume was left out.)"""
 
     def __init__(self, obj):
         super().__init__(obj)
         self.shapeExporters = []
+        skipped = False
         for shape in obj.Shapes:
             exporter = SolidExporter.getExporter(shape)
             if exporter is None:
-                GDMLLog.warning(f"{obj.Label}: {shape.Label} has no exporter - left out of the common")
+                GDMLLog.warning(f"{obj.Label}: {shape.Label} has no exporter")
+                skipped = True
                 continue
             self.shapeExporters.append(exporter)
-        if self.shapeExporters:
-            self._placement = obj.Placement * self.shapeExporters[0].placement()
+        self._tess = None
+        self.mode = "common"
+        if skipped or not self.shapeExporters:
+            self.mode = "tessellate"
+        elif len(self.shapeExporters) > 2:
+            self.mode = self._freecadMode()
+        if self.mode == "tessellate":
+            self._tess = AutoTessellateExporter(obj)
+            self._placement = self._tess.placement()
+            GDMLLog.info(f"{obj.Label}: MultiCommon exported tessellated")
         else:
-            self._placement = obj.Placement
+            self._placement = obj.Placement * self.shapeExporters[0].placement()
+
+    def _freecadMode(self):
+        try:
+            shapes = [e.obj.Shape for e in self.shapeExporters]
+            target = self.obj.Shape.Volume
+            tol = 1e-4 * max(abs(target), 1e-6)
+            allCommon = shapes[0]
+            for sh in shapes[1:]:
+                allCommon = allCommon.common(sh)
+            if abs(allCommon.Volume - target) <= tol:
+                return "common"
+            tools = shapes[1]
+            for sh in shapes[2:]:
+                tools = tools.fuse(sh)
+            if abs(shapes[0].common(tools).Volume - target) <= tol:
+                return "firstWithUnion"
+            return "tessellate"
+        except Exception as e:
+            GDMLLog.warning(f"{self.obj.Label}: could not check the MultiCommon result ({e})")
+            return "tessellate"
 
     def position(self):
         return self._placement.Base
@@ -5363,33 +5444,53 @@ class MultiCommonExporter(SolidExporter):
     def placement(self):
         return self._placement
 
+    def _boolean(self, tag, name, first, firstPlacement, second, secondPlacement):
+        """<tag name> of solid names first and second, second placed by
+        secondPlacement relative to firstPlacement."""
+        xml = ET.SubElement(solids, tag, {"name": name})
+        ET.SubElement(xml, "first", {"ref": first})
+        ET.SubElement(xml, "second", {"ref": second.name()})
+        rel = invPlacement(firstPlacement) * secondPlacement
+        exportPosition(second.obj.Name, xml, rel.Base)
+        exportSolidRotation(second.obj.Name, xml, rel.Rotation)
+
     def export(self):
         if self.exported():
             return
         super().export()
-        exporters = self.shapeExporters
-        if not exporters:
-            GDMLLog.error(f"{self.obj.Label}: no shape to export")
+        if self._tess is not None:
+            self._tess.export()
+            self._name = self._tess.name()
             return
+        exporters = self.shapeExporters
         for exporter in exporters:
             exporter.export()
         if len(exporters) == 1:
             # one shape: the common is the shape itself
             self._name = exporters[0].name()
             return
-        placementFirst = exporters[0].placement()
-        invFirst = invPlacement(placementFirst)
-        firstRef = exporters[0].name()
-        for i, exporter in enumerate(exporters[1:], start=1):
-            last = i == len(exporters) - 1
-            solidName = self.name() if last else f"{self.name()}_{i}"
-            boolXML = ET.SubElement(solids, "intersection", {"name": solidName})
-            ET.SubElement(boolXML, "first", {"ref": firstRef})
-            ET.SubElement(boolXML, "second", {"ref": exporter.name()})
-            rel = invFirst * exporter.placement()
-            exportPosition(exporter.obj.Name, boolXML, rel.Base)
-            exportSolidRotation(exporter.obj.Name, boolXML, rel.Rotation)
-            firstRef = solidName
+        p0 = exporters[0].placement()
+        if self.mode == "firstWithUnion":
+            # union of the tools in the first tool's frame, then the common
+            p1 = exporters[1].placement()
+            unionRef = exporters[1].name()
+            for i, exporter in enumerate(exporters[2:], start=2):
+                name = f"{self.name()}_u{i}"
+                self._boolean("union", name, unionRef, p1, exporter, exporter.placement())
+                unionRef = name
+            xml = ET.SubElement(solids, "intersection", {"name": self.name()})
+            ET.SubElement(xml, "first", {"ref": exporters[0].name()})
+            ET.SubElement(xml, "second", {"ref": unionRef})
+            rel = invPlacement(p0) * p1
+            exportPosition(exporters[1].obj.Name, xml, rel.Base)
+            exportSolidRotation(exporters[1].obj.Name, xml, rel.Rotation)
+        else:
+            firstRef = exporters[0].name()
+            for i, exporter in enumerate(exporters[1:], start=1):
+                last = i == len(exporters) - 1
+                name = self.name() if last else f"{self.name()}_{i}"
+                self._boolean("intersection", name, firstRef, p0, exporter, exporter.placement())
+                firstRef = name
         self._exportScaled()
 
 

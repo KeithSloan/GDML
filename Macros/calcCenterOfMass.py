@@ -255,12 +255,55 @@ def solidsOf(shape) -> list:
     return solids
 
 
+# surfaces OpenCASCADE integrates exactly; for others its volume is checked
+ANALYTIC_SURFACES = ("Plane", "Cylinder", "Cone", "Sphere", "Toroid")
+
+
+def solidMoments(solid, label) -> tuple:
+    """ (volume, volume-weighted centre, inertia about the origin) of one
+    solid in world coordinates.  OpenCASCADE's volume integration can be
+    wrong on other surfaces (extrudedParabola-2: 2977 mm^3 for a prism whose
+    faces give 310.86 mm^2 x 10 mm = 3108.6 mm^3), so for those the solid's
+    fine mesh is integrated too, and used when the volumes differ by > 0.5 %
+    or the centres by > 0.1 % of the solid's diagonal. """
+    v = solid.Volume
+    cm = solid.CenterOfMass
+    result = (v, v * cm, Moments(v, cm, solid.MatrixOfInertia).inertiaAboutOrigin())
+    if all(type(f.Surface).__name__ in ANALYTIC_SURFACES for f in solid.Faces):
+        return result
+    try:
+        import MeshPart
+        d = max(solid.BoundBox.DiagonalLength * 2e-4, 1e-4)
+        mesh = MeshPart.meshFromShape(Shape=solid, LinearDeflection=d,
+                                      AngularDeflection=0.05, Relative=False)
+        points, facets = mesh.Topology
+        mv, mfirst, mII = topologyMoments(points, facets)
+    except Exception as e:
+        print(f"COG: '{label}': volume not cross-checked ({e})")
+        return result
+    if mv <= 0:
+        return result
+    mcm = mfirst * (1.0 / mv)
+    diag = solid.BoundBox.DiagonalLength
+    if abs(mv - v) > 0.005 * mv or (mcm - cm).Length > 1e-3 * diag:
+        msg = (f"COG: '{label}': OpenCASCADE volume {v:.6g} mm^3, centre "
+               f"{tuple(round(x, 3) for x in cm)}; its mesh {mv:.6g} mm^3, "
+               f"{tuple(round(x, 3) for x in mcm)} - using the mesh\n")
+        try:
+            FreeCAD.Console.PrintWarning(msg)
+        except Exception:
+            print(msg, end="")
+        return (mv, mfirst, mII)
+    return result
+
+
 def shapeMoments(shape, label) -> tuple:
     """ (volume, volume-weighted centre, inertia about the origin) summed over
     the solids of a shape that is already in world coordinates.  Each solid's
-    own Volume, CenterOfMass and MatrixOfInertia are exact; the MatrixOfInertia
-    of a whole compound, or of a mesh rebuilt from it, was not (arrayTest-5,
-    -7: inertia 2-3 % low; arrayTest-6_scaled: centre of mass 77 mm out).
+    own Volume, CenterOfMass and MatrixOfInertia are exact (but see
+    solidMoments); the MatrixOfInertia of a whole compound, or of a mesh
+    rebuilt from it, was not (arrayTest-5, -7: inertia 2-3 % low;
+    arrayTest-6_scaled: centre of mass 77 mm out).
     """
     vol: float = 0
     cmSum: Vector = Vector(0, 0, 0)
@@ -269,10 +312,9 @@ def shapeMoments(shape, label) -> tuple:
     if not solids:
         report(f"'{label}' contains no solids")
     for solid in solids:
-        v = solid.Volume
-        mom = Moments(v, solid.CenterOfMass, solid.MatrixOfInertia)
-        II += mom.inertiaAboutOrigin()
-        cmSum += v * solid.CenterOfMass
+        v, first, IIorigin = solidMoments(solid, label)
+        II += IIorigin
+        cmSum += first
         vol += v
     return (vol, cmSum, II)
 
@@ -286,18 +328,13 @@ def worldShape(obj):
     return shape
 
 
-def meshMoments(obj) -> tuple:
+def topologyMoments(points, facets) -> tuple:
     """ Exact (volume, volume-weighted centre, inertia about the origin) of a
-    closed mesh, from signed tetrahedra on its triangles.  Rebuilding a solid
-    with makeShapeFromMesh(..., 0.5) merged vertices of small meshes
-    (importObjTest: centre of mass 1 mm out). """
+    closed triangle mesh, from signed tetrahedra on its triangles. """
     import numpy as np
-    parentPl = obj.getGlobalPlacement().multiply(obj.Placement.inverse())
-    points, facets = obj.Mesh.Topology    # points include obj.Placement
     if len(facets) == 0:
-        report(f"'{obj.Label}' mesh has no facets")
         return (0.0, Vector(0, 0, 0), Matrix(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
-    P = np.array([tuple(parentPl.multVec(p)) for p in points], dtype=float)
+    P = np.array([tuple(p) for p in points], dtype=float)
     F = np.array(facets, dtype=int)
     a, b, c = P[F[:, 0]], P[F[:, 1]], P[F[:, 2]]
     v = np.einsum('ij,ij->i', a, np.cross(b, c)) / 6.0     # tetra (0, a, b, c)
@@ -314,6 +351,17 @@ def meshMoments(obj) -> tuple:
                 -S[0, 2], -S[1, 2], S[0, 0] + S[1, 1], 0,
                 0, 0, 0, 0)
     return (float(vol), Vector(*[float(x) for x in first]), II)
+
+
+def meshMoments(obj) -> tuple:
+    """ Moments of a Mesh::Feature in world coordinates, exactly from its
+    triangles.  Rebuilding a solid with makeShapeFromMesh(..., 0.5) merged
+    vertices of small meshes (importObjTest: centre of mass 1 mm out). """
+    parentPl = obj.getGlobalPlacement().multiply(obj.Placement.inverse())
+    points, facets = obj.Mesh.Topology    # points include obj.Placement
+    if len(facets) == 0:
+        report(f"'{obj.Label}' mesh has no facets")
+    return topologyMoments([parentPl.multVec(p) for p in points], facets)
 
 
 def exported(obj) -> bool:
