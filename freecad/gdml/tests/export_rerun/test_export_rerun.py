@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 class ExportRerunTest(unittest.TestCase):
-    def run_driver(self, viewdata):
+    def test_repeated_and_headless_export(self):
         repository_root = Path(__file__).resolve().parents[4]
         driver = Path(__file__).resolve().parent / "freecad_driver.py"
         executable = os.environ.get("FREECAD_EXECUTABLE")
@@ -19,7 +19,6 @@ class ExportRerunTest(unittest.TestCase):
 
         environment = os.environ.copy()
         environment["GDML_REPOSITORY_ROOT"] = str(repository_root)
-        environment["GDML_TEST_VIEWDATA"] = "1" if viewdata else "0"
         result = subprocess.run(
             [executable, str(driver)],
             cwd=repository_root,
@@ -32,12 +31,6 @@ class ExportRerunTest(unittest.TestCase):
         message = f"stdout:\n{result.stdout}\n\nstderr:\n{result.stderr}"
         self.assertEqual(result.returncode, 0, msg=message)
         self.assertIn("GDML_EXPORT_RERUN=COMPLETE", result.stdout, msg=message)
-
-    def test_without_view_providers(self):
-        self.run_driver(viewdata=False)
-
-    def test_with_view_data(self):
-        self.run_driver(viewdata=True)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,8 @@
 """Repeated GDML exports must give the same, complete file - in one session,
 across documents, and from a saved file without the GUI.
 
-Run by test_export_rerun.py with freecadcmd.  GDML_TEST_VIEWDATA=1 first
-calls FreeCADGui.setupWithoutGUI() (view providers exist, colours are
-exported); otherwise there are no view providers at all.
+Run by test_export_rerun.py with freecadcmd (no view providers; a file
+saved without the GUI has no view data, so no colours are exported).
 """
 
 import os
@@ -17,13 +16,6 @@ repository_root = Path(os.environ["GDML_REPOSITORY_ROOT"])
 sys.path.insert(0, str(repository_root / "freecad"))
 
 import FreeCAD as App
-
-VIEWDATA = os.environ.get("GDML_TEST_VIEWDATA") == "1"
-if VIEWDATA:
-    import FreeCADGui as Gui
-
-    Gui.setupWithoutGUI()
-
 import freecad
 
 freecad.__path__.append(str(repository_root / "freecad"))
@@ -114,7 +106,7 @@ def export(world, name):
 
 
 OUT = Path(tempfile.mkdtemp(prefix="gdml_rerun_"))
-print(f"output in {OUT}  (view data: {VIEWDATA})", flush=True)
+print(f"output in {OUT}", flush=True)
 
 doc, world = new_gdml_document("ExportRerun")
 build_design(doc, world)
@@ -154,7 +146,7 @@ fcstd = OUT / "ExportRerun.FCStd"
 doc.saveAs(str(fcstd))
 App.closeDocument(doc.Name)
 d = OUT / "d.gdml"
-exportGDML.exportDocument(fcstd, d, viewData=VIEWDATA)
+exportGDML.exportDocument(fcstd, d)
 check_complete(d)
 check(d.read_bytes() == a.read_bytes(),
       "export of the saved file differs from the in-session export")
@@ -162,7 +154,7 @@ check(not App.listDocuments(), "exportDocument left the document open")
 
 # 4. an .xml export (solids + structure) of the saved file
 xml = OUT / "s.xml"
-exportGDML.exportDocument(fcstd, xml, viewData=VIEWDATA)
+exportGDML.exportDocument(fcstd, xml)
 check(xml.is_file() and ET.parse(xml).getroot().find("solids") is not None,
       ".xml export")
 

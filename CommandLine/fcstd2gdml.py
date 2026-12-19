@@ -9,8 +9,8 @@ command line:
 
     optional:  GDML_WORLD=<label or name of the world App::Part>
                (default: the document's only root App::Part)
-               GDML_NO_VIEWDATA=1  do not load the view data saved in the file
-               (then shape colours are not exported)
+               GDML_NO_VIEWDATA=1  ignore the colours and mesh deviation
+               saved in the file (no colours, Part's default deviation)
                GDML_REPO=/path/to/GDML  use this checkout instead of the
                installed workbench
 

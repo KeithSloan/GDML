@@ -914,10 +914,10 @@ def addVolRef(volxml, volName, obj, solidName=None):
     params = FreeCAD.ParamGet("User parameter:BaseApp/Preferences/Mod/GDML")
     addColor = params.GetBool('exportColors', True)
 
-    # The colour lives on the view provider.  Use it whenever there is one
-    # (GUI, or freecadcmd after FreeCADGui.setupWithoutGUI()), not only when
-    # FreeCAD.GuiUp, so a headless export of a saved document matches the GUI.
-    vo = _viewObject(obj)
+    # The colour lives on the view provider.  Use it whenever there is one,
+    # not only when FreeCAD.GuiUp; without one, the colour saved in the
+    # .FCStd (see _viewData), so a headless export matches the GUI.
+    vo = _viewData(obj)
     if (
         addColor is True
         and vo is not None
@@ -2811,6 +2811,93 @@ def _viewObject(obj):
         return None
 
 
+_savedViewCache = {}   # .FCStd path -> (mtime, {object name: {property: value}})
+_useSavedViewData = True   # exportDocument(viewData=False) turns it off
+
+
+def _unpackColor(packed):
+    # App::Color packed RGBA, red in the high byte
+    return (((packed >> 24) & 255) / 255.0, ((packed >> 16) & 255) / 255.0,
+            ((packed >> 8) & 255) / 255.0, (packed & 255) / 255.0)
+
+
+def _readGuiDocument(path):
+    """View-provider properties saved in an .FCStd's GuiDocument.xml:
+    ShapeColor (from ShapeColor, or the first material of ShapeAppearance),
+    Transparency, Deviation, AngularDeflection - by object name."""
+    import struct
+    import zipfile
+    import xml.etree.ElementTree as XET
+
+    out = {}
+    try:
+        with zipfile.ZipFile(path) as z:
+            if "GuiDocument.xml" not in z.namelist():
+                return out     # saved without the GUI: no view data
+            root = XET.fromstring(z.read("GuiDocument.xml"))
+            for vp in root.iter("ViewProvider"):
+                name, props = vp.get("name"), vp.find("Properties")
+                if not name or props is None:
+                    continue
+                d = {}
+                for p in props.findall("Property"):
+                    pname = p.get("name")
+                    if pname == "ShapeColor" and "ShapeColor" not in d:
+                        c = p.find("PropertyColor")
+                        if c is not None:
+                            d["ShapeColor"] = _unpackColor(int(c.get("value")))
+                    elif pname == "ShapeAppearance":
+                        # binary material list, version 2/3: uint32 count,
+                        # then per material ambient, diffuse, ... (packed)
+                        m = p.find("MaterialList")
+                        if m is None or m.get("version") not in ("2", "3"):
+                            continue
+                        data = z.read(m.get("file"))
+                        if len(data) >= 12 and struct.unpack("<I", data[:4])[0] >= 1:
+                            d["ShapeColor"] = _unpackColor(
+                                struct.unpack("<I", data[8:12])[0])
+                    elif pname == "Transparency":
+                        v = p.find("Integer")
+                        if v is not None:
+                            d["Transparency"] = int(v.get("value"))
+                    elif pname in ("Deviation", "AngularDeflection"):
+                        v = p.find("Float")
+                        if v is not None:
+                            d[pname] = float(v.get("value"))
+                if d:
+                    if "ShapeColor" in d:
+                        d.setdefault("Transparency", 0)
+                    out[name] = d
+    except Exception as e:
+        print(f"GDML export: no view data read from {path}: {e}")
+    return out
+
+
+def _viewData(obj):
+    """Where colour and mesh deviation come from: the view provider, or -
+    without one (freecadcmd) - the values saved in obj's .FCStd, so a headless
+    export of a saved file matches the GUI.  None if there is neither."""
+    vo = _viewObject(obj)
+    if vo is not None:
+        return vo
+    if not _useSavedViewData:
+        return None
+    doc = getattr(obj, "Document", None)
+    path = getattr(doc, "FileName", "") if doc is not None else ""
+    if not path or not os.path.isfile(path):
+        return None
+    mtime = os.path.getmtime(path)
+    hit = _savedViewCache.get(path)
+    if hit is None or hit[0] != mtime:
+        hit = (mtime, _readGuiDocument(path))
+        _savedViewCache[path] = hit
+    saved = hit[1].get(obj.Name)
+    if not saved:
+        return None
+    import types
+    return types.SimpleNamespace(**saved)
+
+
 def _useModelTree():
     """True when the export tree is worked out from the document alone,
     instead of from the view providers' claimChildren().  Always so without
@@ -2887,6 +2974,45 @@ def _featureChildren(obj):
     return out
 
 
+_PLAIN_LINK_TYPES = ("App::Link", "App::LinkElement", "App::LinkGroup")
+
+
+def _isPlainLink(obj):
+    """An App::Link (Gui::ViewProviderLink).  A Python feature with a link
+    extension - a Draft link array - is not: its view provider is Draft's."""
+    return obj.TypeId in _PLAIN_LINK_TYPES
+
+
+def _isDraftLink(obj):
+    return (not _isPlainLink(obj)
+            and _hasExtension(obj, "App::LinkBaseExtension"))
+
+
+def _draftLinkChildren(obj):
+    # mirrors Draft ViewProviderDraftLink.claimChildren(): an expanded array
+    # claims its elements, otherwise as ViewProviderDraft (Base, Objects,
+    # Components, Group)
+    expand = (obj.ExpandArray if hasattr(obj, "ExpandArray")
+              else getattr(obj, "ShowElement", False))
+    if expand:
+        return list(getattr(obj, "ElementList", []) or [])
+    kids = []
+    props = getattr(obj, "PropertiesList", [])
+    for prop in ("Base", "Objects", "Components", "Group"):
+        if prop not in props:
+            continue
+        try:
+            if "Link" in obj.getTypeIdOfProperty(prop):
+                kids.extend(_docObjects(getattr(obj, prop)))
+        except Exception:
+            continue
+    out = []
+    for k in kids:
+        if k not in out:
+            out.append(k)
+    return out
+
+
 def _linkChildren(link, _depth=0):
     # mirrors Gui::ViewProviderLink::claimChildren()
     linked = getattr(link, "LinkedObject", None)
@@ -2925,16 +3051,20 @@ def _modelChildren(obj, _depth=0):
     cache = _modelChildCache
     if cache is not None and obj in cache:
         return cache[obj]   # links to links to ... would otherwise multiply
-    if obj.TypeId == "App::Link" or _hasExtension(obj, "App::LinkBaseExtension"):
+    if _isPlainLink(obj):
         kids = _linkChildren(obj, _depth)
+    elif _isDraftLink(obj):
+        kids = _draftLinkChildren(obj)
     elif _hasExtension(obj, "App::GeoFeatureGroupExtension"):
         members = [o for o in (getattr(obj, "Group", []) or []) if o is not None]
         claimed = set()
         for m in members:
             if _hasExtension(m, "App::GeoFeatureGroupExtension"):
                 continue  # a sub-volume keeps its own children
-            if m.TypeId == "App::Link" or _hasExtension(m, "App::LinkBaseExtension"):
+            if _isPlainLink(m):
                 claimed.update(_linkChildren(m, _depth + 1))
+            elif _isDraftLink(m):
+                claimed.update(_draftLinkChildren(m))
             else:
                 claimed.update(_featureChildren(m))
         kids = [m for m in members if m not in claimed]
@@ -3019,6 +3149,7 @@ def _beginExport(first):
     # export from the document being exported (cheap, O(rows))
     GDMLShared.invalidateDefineIndex()
     GDMLShared.invalidateGdmlInfoIndex()
+    _savedViewCache.clear()
     buildDocTree(first)
     print(f"Export tree for {first.Label} "
           f"({'document model' if _useModelTree() else 'GUI tree'}):")
@@ -3520,7 +3651,7 @@ def scanForStl(first, gxml, path, flag):
             # Set Defaults
             colHex = "ff0000"
             mat = "G4Si"
-            vo = _viewObject(first)
+            vo = _viewData(first)
             if vo is not None and hasattr(vo, "ShapeColor"):
                 # print(dir(first))
                 col = vo.ShapeColor
@@ -3786,23 +3917,15 @@ def exportDocument(docPath, filepath, world=None, viewData=True, close=True):
     (CommandLine/fcstd2gdml.py wraps this for the command line.)
 
     world: label or name of the App::Part to export; default the document's
-    only root App::Part.  viewData: without the GUI, first call
-    FreeCADGui.setupWithoutGUI() so the view data saved in the file (shape
-    colours, mesh deviation) is loaded and used as a GUI export would;
-    otherwise colours are not exported and Part defaults are used for
-    deviation.  The document is not recomputed (as when opened in the GUI)
-    and is closed afterwards if this call opened it.  Returns the path
-    written."""
+    only root App::Part.  viewData: without the GUI, use the view data saved
+    in the file (shape colours, mesh deviation), as a GUI export would;
+    False: no colours, Part's default deviation.  The document is not
+    recomputed (as when opened in the GUI) and is closed afterwards if this
+    call opened it.  Returns the path written."""
     docPath = os.path.realpath(os.path.expanduser(str(docPath)))
     if not os.path.isfile(docPath):
         raise ValueError(f"{docPath}: no such file")
-    if viewData and not FreeCAD.GuiUp:
-        try:
-            import FreeCADGui
-
-            FreeCADGui.setupWithoutGUI()
-        except Exception as e:
-            print(f"GDML export: no view data (colours) - {e}")
+    global _useSavedViewData
     doc = None
     for d in FreeCAD.listDocuments().values():
         if d.FileName and os.path.realpath(d.FileName) == docPath:
@@ -3811,9 +3934,11 @@ def exportDocument(docPath, filepath, world=None, viewData=True, close=True):
     opened = doc is None
     if opened:
         doc = FreeCAD.openDocument(docPath)
+    _useSavedViewData = bool(viewData)
     try:
         return exportWorld(findWorld(doc, world), filepath)
     finally:
+        _useSavedViewData = True
         if opened and close:
             FreeCAD.closeDocument(doc.Name)
 
@@ -5689,11 +5814,11 @@ class RevolutionExporter(SolidExporter):
         revolveCenter = revolveObj.Base
 
         # Fractional deviation
-        vo = _viewObject(revolveObj)
+        vo = _viewData(revolveObj)
         if vo is not None and hasattr(vo, "Deviation"):
             Deviation = vo.Deviation / 100.0
         else:
-            # no view provider (no GUI): the Part default a new one would get
+            # nothing saved either: the Part default a new one would get
             Deviation = _partDeviation()[0] / 100.0
 
         # rotation to take revolve direction to z -axis
@@ -6464,11 +6589,11 @@ class ExtrusionExporter(SolidExporter):
         super().__init__(extrudeObj)
         self.sketchObj = extrudeObj.Base
         self.lastName = self.obj.Label  # initial name: might be modified later
-        vo = _viewObject(self.obj)
+        vo = _viewData(self.obj)
         if vo is not None and hasattr(vo, "Deviation"):
             Deviation = vo.Deviation / 100.0
         else:
-            # no view provider (no GUI): the Part default a new one would get
+            # nothing saved either: the Part default a new one would get
             Deviation = _partDeviation()[0] / 100.0
         # generate the positions that get computed during export
         self.export(doExport=False)
@@ -6688,12 +6813,13 @@ class AutoTessellateExporter(SolidExporter):
         else:
             AutoTessellateExporter.shapesDict[shape] = self.name()
 
-        viewObject = _viewObject(self.obj)
+        viewObject = _viewData(self.obj)
         if viewObject is not None and hasattr(viewObject, "Deviation"):
             deflection = viewObject.Deviation
-            angularDeflection = math.radians(viewObject.AngularDeflection)
+            angularDeflection = math.radians(
+                getattr(viewObject, "AngularDeflection", 28.5))
         else:
-            # no view provider (no GUI): the Part defaults a new one would get
+            # nothing saved either: the Part defaults a new one would get
             deflection, angDeg = _partDeviation()
             angularDeflection = math.radians(angDeg)
         mesh = MeshPart.meshFromShape(Shape=shape, LinearDeflection=deflection,

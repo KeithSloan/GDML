@@ -368,9 +368,9 @@ exportGDML.exportDocument("~/in.FCStd", "~/out.gdml")     # a saved file
 ```
 
 Neither uses the GUI selection. Without the GUI the export works out the
-volume tree from the document itself (what the tree view shows), loads the
-view data saved in the file so shape colours are exported, and uses Part's
-default mesh deviation for objects that have no saved view data. Every export,
+volume tree from the document itself (what the tree view shows) and reads the
+shape colours and mesh deviation saved in the `.FCStd` (Part's defaults for
+anything not saved). Every export,
 with or without the GUI, starts from a clean state, so exporting again in the
 same session gives the same file.
 
