@@ -319,12 +319,24 @@ def shapeMoments(shape, label) -> tuple:
     return (vol, cmSum, II)
 
 
+def parentPlacement(obj):
+    """ World placement of the Part(s) obj sits in (identity at top level).
+    An App::Link has no getGlobalPlacement() (COG_Expanded_simple_array:
+    AttributeError), so go through the parent group instead. """
+    getParent = getattr(obj, "getParentGeoFeatureGroup", None)
+    parent = getParent() if getParent is not None else None
+    return parent.getGlobalPlacement() if parent is not None else FreeCAD.Placement()
+
+
 def worldShape(obj):
-    """ Copy of obj.Shape in world coordinates: the shape's own placement
-    (normally obj.Placement) with the placements of the Parts above obj. """
-    parentPl = obj.getGlobalPlacement().multiply(obj.Placement.inverse())
-    shape = obj.Shape.copy()
-    shape.Placement = parentPl.multiply(obj.Shape.Placement)
+    """ Copy of obj's shape in world coordinates: the shape with obj's own
+    placement (Part.getShape also applies an App::Link's placement) and the
+    placements of the Parts above obj. """
+    try:
+        shape = Part.getShape(obj).copy()
+    except Exception:
+        shape = obj.Shape.copy()
+    shape.Placement = parentPlacement(obj).multiply(shape.Placement)
     return shape
 
 
@@ -357,7 +369,7 @@ def meshMoments(obj) -> tuple:
     """ Moments of a Mesh::Feature in world coordinates, exactly from its
     triangles.  Rebuilding a solid with makeShapeFromMesh(..., 0.5) merged
     vertices of small meshes (importObjTest: centre of mass 1 mm out). """
-    parentPl = obj.getGlobalPlacement().multiply(obj.Placement.inverse())
+    parentPl = parentPlacement(obj)
     points, facets = obj.Mesh.Topology    # points include obj.Placement
     if len(facets) == 0:
         report(f"'{obj.Label}' mesh has no facets")
@@ -382,6 +394,28 @@ def topObjects(part) -> list:
         return []
 
 
+def withMirrorSources(objs) -> list:
+    """ objs plus the source of every Part::Mirroring among them, and the
+    sources of a chain of mirrors.  The exporter writes each of them as a
+    volume of its own (exportGDML.processMultiPlacement places the source
+    solid and every mirror), but in the tree a mirror claims its source, so
+    only the last mirror was counted (mirrorTest-1b: half the exported
+    volume, mirrorTest-3: a third). """
+    out = []
+    for obj in objs:
+        chain = [obj]
+        src = obj
+        while getattr(src, "TypeId", "") == "Part::Mirroring":
+            src = getattr(src, "Source", None)
+            if src is None:
+                break
+            chain.append(src)
+        for o in chain:
+            if o not in out:
+                out.append(o)
+    return out
+
+
 def partCM(part) -> tuple:
     '''
     Note, what we are calling the total moment of inertia is NOT the total moment
@@ -392,7 +426,7 @@ def partCM(part) -> tuple:
     if the setup in geant matches the setup in FreeCAD, but IT IS NOT a moment of
     inertia, not even, per unit volume. The latter would be sum( volume_i * inertia_density_i)/total volume
     '''
-    outerObjects = topObjects(part)
+    outerObjects = withMirrorSources(topObjects(part))
     cm: Vector = Vector(0, 0, 0)
     totVol: float = 0
     II: Matrix = Matrix(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
@@ -403,7 +437,7 @@ def partCM(part) -> tuple:
         if isArrayOfParts(obj):
             # Rebuild from the base Part: world placement of the array's parent
             # times the array's shape in parent coordinates.
-            parentPl = obj.getGlobalPlacement().multiply(obj.Placement.inverse())
+            parentPl = parentPlacement(obj)
             shape = localShape(obj)
             shape.Placement = parentPl.multiply(shape.Placement)
             vol, cmSum, IIorigin = shapeMoments(shape, obj.Label)
