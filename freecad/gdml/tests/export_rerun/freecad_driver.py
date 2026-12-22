@@ -98,6 +98,61 @@ def check_complete(path):
     return root
 
 
+def split_meshes(path):
+    """(the file without its meshes, {tessellated solid: its facets}), a
+    facet being the coordinates of its corners in order, rounded to 1e-9."""
+    root = ET.parse(path).getroot()
+    define = root.find("define")
+    points = {p.get("name"): tuple(round(float(p.get(k, 0)), 9) + 0.0 for k in "xyz")
+              for p in define.findall("position")}
+    meshes, used = {}, set()
+    for solid in root.find("solids").findall("tessellated"):
+        facets = []
+        for facet in solid:
+            names = [v for k, v in sorted(facet.items()) if k.startswith("vertex")]
+            used.update(names)
+            facets.append([points[n] for n in names])
+        meshes[solid.get("name")] = facets
+        solid[:] = []
+    for p in define.findall("position"):
+        if p.get("name") in used:
+            define.remove(p)
+    return ET.canonicalize(ET.tostring(root), strip_text=True), meshes
+
+
+def mesh_volume(facets):
+    """Volume enclosed by outward facets.  A facet turned round, or missing,
+    changes it: it is summed from a point in the plane of no facet."""
+    apex = App.Vector(-7.1, -11.3, -13.7)
+    total = 0.0
+    for f in facets:
+        a, *rest = [App.Vector(*p) - apex for p in f]
+        for b, c in zip(rest, rest[1:]):
+            total += a.dot(b.cross(c)) / 6
+    return total
+
+
+def check_same_design(first, second):
+    """The same design in both files: everything but the meshes exactly, and
+    meshes of the same shape.  Not byte for byte: FreeCAD meshes a re-opened
+    curved shape again, and may list the points in another order, round them
+    differently (1e-16 mm) and cut flat faces into other triangles."""
+    rest1, meshes1 = split_meshes(first)
+    rest2, meshes2 = split_meshes(second)
+    check(meshes1 and all(meshes1.values()), f"{first.name}: no mesh to compare")
+    check(rest1 == rest2, f"{second.name} differs from {first.name} outside the meshes")
+    check(meshes1.keys() == meshes2.keys(), "different tessellated solids")
+    for name, facets in meshes1.items():
+        other = meshes2[name]
+        check({p for f in facets for p in f} == {p for f in other for p in f},
+              f"{second.name}: {name} has other corners")
+        check(len(facets) == len(other), f"{second.name}: {name} has {len(other)} "
+                                         f"facets, not {len(facets)}")
+        v1, v2 = mesh_volume(facets), mesh_volume(other)
+        check(v1 > 0 and abs(v1 - v2) < 1e-6 * v1,
+              f"{second.name}: {name} encloses {v2} mm3, not {v1}")
+
+
 def export(world, name):
     out = OUT / name
     written = exportGDML.exportWorld(world, out)
@@ -148,8 +203,7 @@ App.closeDocument(doc.Name)
 d = OUT / "d.gdml"
 exportGDML.exportDocument(fcstd, d)
 check_complete(d)
-check(d.read_bytes() == a.read_bytes(),
-      "export of the saved file differs from the in-session export")
+check_same_design(a, d)
 check(not App.listDocuments(), "exportDocument left the document open")
 
 # 4. an .xml export (solids + structure) of the saved file

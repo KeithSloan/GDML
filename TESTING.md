@@ -315,10 +315,15 @@ Checked with `freecadcmd` on Linux (FreeCAD 26.3.0, conda-forge):
 
 - all 80 files of `FC_test_files` export byte-for-byte as with 2.2.18;
 - Geant4 11.5.0 loads the empty worlds without overlaps;
-- `tests/export_rerun` has a test for it, which fails on 2.2.18. On this
-  Linux build the suite's older check that a re-opened file exports
-  byte-for-byte the same also fails, with 2.2.18 too: the fillet's mesh
-  vertices differ by rounding (1e-16) and in order.
+- `tests/export_rerun` has a test for it, which fails on 2.2.18; the fix
+  also passes on macOS (FreeCAD 26.3).
+
+The same suite's check of a saved and re-opened document compared the two
+exports byte for byte, and failed on macOS and Linux, with 2.2.18 too:
+FreeCAD meshes the re-opened fillet again, giving the same shape with the
+points in another order, rounded differently (1e-16 mm), and the flat ends cut
+into other triangles. It now compares the meshes' corners, facet count and
+volume, and everything else exactly.
 
 ## TODO
 
