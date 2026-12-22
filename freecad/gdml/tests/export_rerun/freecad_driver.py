@@ -158,4 +158,25 @@ exportGDML.exportDocument(fcstd, xml)
 check(xml.is_file() and ET.parse(xml).getroot().find("solids") is not None,
       ".xml export")
 
+# 5. A world with nothing in it is one volume: its own box and material (it
+# used to be placed in an air box of the same name, beside an undefined
+# volume "dummy")
+doc3, world3 = new_gdml_document("ExportEmptyWorld")
+box3 = next(o for o in world3.OutList if hasattr(o, "Proxy"))
+box3.x, box3.y, box3.z = 300.0, 400.0, 500.0
+box3.material = "G4_WATER"
+doc3.recompute()
+root3 = check_complete(export(world3, "empty.gdml"))
+volumes3 = root3.findall("structure/volume")
+check([v.get("name") for v in volumes3] == ["worldVOL"],
+      f"empty world: volumes {[v.get('name') for v in volumes3]}")
+check(volumes3[0].find("physvol") is None, "empty world: something placed in it")
+check(volumes3[0].find("materialref").get("ref") == "G4_WATER",
+      "empty world: not its own material")
+boxes3 = root3.findall("solids/box")
+check(len(boxes3) == 1 and [float(boxes3[0].get(k)) for k in "xyz"]
+      == [300.0, 400.0, 500.0], "empty world: not its own box")
+check(root3.find("setup/world").get("ref") == "worldVOL", "empty world: setup")
+App.closeDocument(doc3.Name)
+
 print("GDML_EXPORT_RERUN=COMPLETE", flush=True)

@@ -432,36 +432,6 @@ def exportDefineVertex(name, v, index):
     )
 
 
-def defineWorldBox(bbox):
-    global solids
-    for obj in FreeCAD.ActiveDocument.Objects:
-        # print("{} + {} = ".format(bbox, obj.Shape.BoundBox))
-        if hasattr(obj, "Shape"):
-            bbox.add(obj.Shape.BoundBox)
-        if hasattr(obj, "Mesh"):
-            bbox.add(obj.Mesh.BoundBox)
-        if hasattr(obj, "Points"):
-            bbox.add(obj.Points.BoundBox)
-    #   print(bbox)
-    # Solids get added to solids section of gdml ( solids is a global )
-    name = "WorldBox"
-    ET.SubElement(
-        solids,
-        "box",
-        {
-            "name": name,
-            "x": str(1000),
-            "y": str(1000),
-            "z": str(1000),
-            # 'x': str(2*max(abs(bbox.XMin), abs(bbox.XMax))), \
-            # 'y': str(2*max(abs(bbox.YMin), abs(bbox.YMax))), \
-            # 'z': str(2*max(abs(bbox.ZMin), abs(bbox.ZMax))), \
-            "lunit": "mm",
-        },
-    )
-    return name
-
-
 def quaternion2XYZ(rot):
     """
     convert a quaternion rotation to a sequence of rotations around X, Y, Z
@@ -652,14 +622,6 @@ def reportObject(obj):
         print("Other")
         print(obj.TypeId)
         break
-
-
-def addPhysVol(xmlVol, volName):
-    GDMLShared.trace("Add PhysVol to Vol : " + volName)
-    # print(ET.tostring(xmlVol))
-    pvol = ET.SubElement(xmlVol, "physvol", {"name": "PV_" + volName})
-    ET.SubElement(pvol, "volumeref", {"ref": volName})
-    return pvol
 
 
 def getIdentifier(obj):
@@ -2875,17 +2837,6 @@ def processMultiPlacement(obj, xmlParent):
     return volXML, volName  # name of last placer (an assembly)
 
 
-def createWorldVol(volName):
-    print("Need to create Dummy Volume and World Box ")
-    bbox = FreeCAD.BoundBox()
-    boxName = defineWorldBox(bbox)
-    worldVol = ET.SubElement(structure, "volume", {"name": volName})
-    ET.SubElement(worldVol, "materialref", {"ref": "G4_AIR"})
-    ET.SubElement(worldVol, "solidref", {"ref": boxName})
-    ET.SubElement(gxml, "volume", {"name": volName, "material": "G4_AIR"})
-    return worldVol
-
-
 # --- _EXPORT_RERUN_ ----------------------------------------------------------
 # Every export must start from the same state as the first export after a
 # FreeCAD restart, and must not need the GUI.  Before 2.3:
@@ -3435,27 +3386,6 @@ def countGDMLObj(Obj):
     return vCount, lCount, gCount
 
 
-def checkGDMLstructure(obj):
-    # Should be
-    # World Vol - App::Part
-    # App::Origin
-    # GDML Object
-    global childObjects
-
-    GDMLShared.trace("check GDML structure")
-    GDMLShared.trace(obj)
-    print("check GDML structure")
-    vCount, lCount, gCount = countGDMLObj(obj)
-    print(f"GDML Counts : {vCount} {gCount}")
-    if gCount > 1:  # More than one GDML Object need to insert Dummy
-        return False
-    if (
-        gCount == 1 and len(obj.OutList) == 2
-    ):  # Just a single GDML obj insert Dummy
-        return False
-    return True
-
-
 def locateXMLvol(vol):
     global structure
     xmlVol = structure.find("volume[@name='%s']" % vol.Label)
@@ -3471,20 +3401,6 @@ def exportWorldVol(vol, fileExt):
         print("Export World Process Volume : " + vol.Label)
         GDMLShared.trace("Export Word Process Volume" + vol.Label)
         ET.SubElement(setup, "world", {"ref": vol.Label})
-
-        if checkGDMLstructure(vol) is False:
-            GDMLShared.trace("Insert Dummy Volume")
-            createXMLvolume("dummy")
-            xmlParent = createWorldVol(vol.Label)
-            parentName = vol.Label
-            addPhysVol(xmlParent, "dummy")
-        else:
-            GDMLShared.trace("Valid Structure")
-            xmlParent = None
-            parentName = None
-    else:
-        xmlParent = None
-        parentName = None
 
     # print(vol.OutList)
     vCount, lCount, gCount = countGDMLObj(vol)
@@ -3504,10 +3420,15 @@ def exportWorldVol(vol, fileExt):
     #    xmlVol = createXMLassembly(vol.Label)
     #    processAssembly(vol, xmlVol, xmlParent, parentName)
 
-    # The world volume does not have a parent
+    # The world volume does not have a parent.  Its own solid is the world
+    # solid, also when there is nothing else in it (an empty world): such a
+    # world used to be placed in a made-up air box of the same name, with a
+    # reference to a volume "dummy" that was never defined, and Geant4
+    # rejected the file.  (exportGDMLworld refuses a world with more than
+    # one solid of its own.)
 
     buildAssemblyTree(vol)
-    processVolAssem(vol, xmlParent, WorldVOL)
+    processVolAssem(vol, None, WorldVOL)
 
     SurfaceManager.processSkinSurfaces()
     SurfaceManager.processBorderSurfaces()
