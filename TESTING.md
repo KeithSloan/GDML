@@ -324,7 +324,15 @@ Exporter checklist, run on Main `712de2c8` with the test collection's branch
 | C. `freecadcmd` (`gdml-2.2.19-headless`) | 80/80 the same as the GUI export; every second export the same |
 | 2.2.18 through run C (`gdml-2.2.18-headless`) | 80/80 byte-identical to 2.2.19 |
 
-`MISSING_ADDON`: `InvoluteGear` is `OK` with freecad.gears installed. The
+Then on macOS (arm64, FreeCAD 26.3.0, Geant4 11.4.3), run A with Geant4 on
+Main `157ff894` (2.2.20; run `gdml-2.2.20-clean`):
+
+- 98 files: 93 `OK`, the same five `OK_WITH_WARNINGS`, no regressions;
+- Geant4: 80/80 load; 79 MATCH, 1 DIFF (`Sweep`, 1.06 %);
+- all 80 exports byte-identical to the baselines in `FC_exported_gdml/`,
+  made with 2.2.18, so the baselines stay as they are.
+
+On the Linux machine, `MISSING_ADDON`: `InvoluteGear` is `OK` with freecad.gears installed. The
 Fasteners workbench could not be loaded on this machine, so `duplicated_bolts`
 and `duplicated_nuts` were exported from their saved shapes, which match in
 Geant4, but got no COG status. Against the macOS baselines `Loft`, `Sweep` and
