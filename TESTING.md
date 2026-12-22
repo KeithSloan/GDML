@@ -304,6 +304,22 @@ Fixed during this round:
 | OpenCASCADE: volume of an extruded parabola 4 % low (`extrudedParabola-2`) | COG script checks such solids against a fine mesh |
 | Harness: `recompute()` rebuilt nothing in a freshly opened file; `compare.py` compared some files with another file's baseline | test files re-saved once per FreeCAD release (stage `resave`); baseline matched by file name |
 
+## GDML 2.2.19 — empty worlds, 22 December 2026
+
+A world volume with nothing in it but its own box was exported inside a
+made-up 1000 mm air box of the same name, with a reference to a volume
+`dummy` that was never defined; Geant4 rejected the file. It is now written
+as one volume, with its own box and material.
+
+Checked with `freecadcmd` on Linux (FreeCAD 26.3.0, conda-forge):
+
+- all 80 files of `FC_test_files` export byte-for-byte as with 2.2.18;
+- Geant4 11.5.0 loads the empty worlds without overlaps;
+- `tests/export_rerun` has a test for it, which fails on 2.2.18. On this
+  Linux build the suite's older check that a re-opened file exports
+  byte-for-byte the same also fails, with 2.2.18 too: the fillet's mesh
+  vertices differ by rounding (1e-16) and in order.
+
 ## TODO
 
 - [x] **FreeCAD 1.1.4**: full run, Geant4 comparison, compare with 1.1.3.
