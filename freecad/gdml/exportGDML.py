@@ -3486,7 +3486,7 @@ def exportGDML(first, filepath, fileExt):
 
     # GDMLShared.setTrace(True)
     GDMLShared.trace("exportGDML")
-    print(f"====> Start GDML Export 2.3 "
+    print(f"====> Start GDML Export 2.3.1 "
           f"(workbench {GDMLShared.workbenchVersion()})")
     branch = get_active_branch_name()
     print(f"branch: {branch}")

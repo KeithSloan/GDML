@@ -90,7 +90,8 @@ autotest/run_geant4.sh autotest_results/<run>
 ### Repeated and headless export (GDML export 2.3)
 
 ```bash
-# freecadcmd: two exports in a row, two documents, a saved file - same bytes
+# freecadcmd: two exports in a row and two documents - same bytes; a saved
+# file - the same design; an empty world
 FREECAD_EXECUTABLE=/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd \
     python3 -m unittest freecad/gdml/tests/export_rerun/test_export_rerun.py
 ```
@@ -311,12 +312,26 @@ made-up 1000 mm air box of the same name, with a reference to a volume
 `dummy` that was never defined; Geant4 rejected the file. It is now written
 as one volume, with its own box and material.
 
-Checked with `freecadcmd` on Linux (FreeCAD 26.3.0, conda-forge):
+Exporter checklist, run on Main `712de2c8` with the test collection's branch
+`test_FC_26.3`. Linux x86_64, FreeCAD 26.3.0 (conda-forge, OCC 8.0.2) under
+`xvfb`, Geant4 11.5.0 (conda-forge):
 
-- all 80 files of `FC_test_files` export byte-for-byte as with 2.2.18;
-- Geant4 11.5.0 loads the empty worlds without overlaps;
-- `tests/export_rerun` has a test for it, which fails on 2.2.18; the fix
-  also passes on macOS (FreeCAD 26.3).
+| run | result |
+|---|---|
+| A. fresh FreeCAD per file (`gdml-2.2.19-clean`) | 98 files: 90 `OK`, 5 `OK_WITH_WARNINGS` (the same five as with 2.2.18), 3 `MISSING_ADDON`; no failures or crashes |
+| Geant4 on run A | 80/80 load; 79 MATCH, 1 DIFF (`Sweep`, 1.06 % less volume), as with 2.2.18 |
+| B. all files in one session (`gdml-2.2.19-shared`) | the same statuses |
+| C. `freecadcmd` (`gdml-2.2.19-headless`) | 80/80 the same as the GUI export; every second export the same |
+| 2.2.18 through run C (`gdml-2.2.18-headless`) | 80/80 byte-identical to 2.2.19 |
+
+`MISSING_ADDON`: `InvoluteGear` is `OK` with freecad.gears installed. The
+Fasteners workbench could not be loaded on this machine, so `duplicated_bolts`
+and `duplicated_nuts` were exported from their saved shapes, which match in
+Geant4, but got no COG status. Against the macOS baselines `Loft`, `Sweep` and
+`Target-Unmeshed` have a few more facets; so they have with 2.2.18 on Linux.
+
+`tests/export_rerun` has a test for empty worlds, which fails on 2.2.18 and
+passes on Linux and macOS (FreeCAD 26.3). Geant4 loads the empty worlds.
 
 The same suite's check of a saved and re-opened document compared the two
 exports byte for byte, and failed on macOS and Linux, with 2.2.18 too:
