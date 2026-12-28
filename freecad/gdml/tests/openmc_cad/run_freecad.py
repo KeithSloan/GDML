@@ -2,8 +2,8 @@
 
 Environment:
     OMC_OUT    output directory
-    OMC_FILES  .FCStd files to export, one per line; unset: the designs in
-               cases.py
+    OMC_FILES  .FCStd or STEP files to export, one per line; unset: the
+               designs in cases.py
     OMC_ONLY   comma separated names (wildcards allowed)
 
 Writes <name>.xml, <name>.xml.log and <name>.json.  The truth comes from
@@ -49,6 +49,10 @@ def truth(objects, n=4000, seed=11, seconds=60):
             continue
         shape = Part.getShape(o, "", needSubElement=False)
         solids += [s for s in shape.Solids if s.Volume > 0]
+        # some STEP files have closed surfaces in place of solids
+        used = {h.hashCode() for s in shape.Solids for h in s.Shells}
+        solids += [Part.Solid(h) for h in shape.Shells
+                   if h.isClosed() and h.hashCode() not in used]
     solids += meshes
     boxes = np.array([[b.XMin, b.YMin, b.ZMin, b.XMax, b.YMax, b.ZMax]
                       for b in (s.BoundBox for s in solids)])
@@ -148,7 +152,12 @@ def main():
                 objects = job()
                 doc = objects[0].Document
             else:
-                doc = FreeCAD.openDocument(job)
+                if job.lower().endswith((".step", ".stp")):
+                    import Import
+                    doc = FreeCAD.newDocument("step")
+                    Import.insert(job, doc.Name)
+                else:
+                    doc = FreeCAD.openDocument(job)
                 try:
                     objects = [exportGDML.findWorld(doc)]
                 except ValueError:

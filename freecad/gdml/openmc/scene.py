@@ -158,13 +158,14 @@ def solidsOf(shape):
     """[(solid without placement, placement)]"""
     import Part
     found = list(shape.Solids)
-    if not found:
-        for shell in shape.Shells:
-            if shell.isClosed():
-                try:
-                    found.append(Part.Solid(shell))
-                except Exception:
-                    pass
+    # some STEP files have closed surfaces in place of solids
+    used = {shell.hashCode() for s in found for shell in s.Shells}
+    for shell in shape.Shells:
+        if shell.isClosed() and shell.hashCode() not in used:
+            try:
+                found.append(Part.Solid(shell))
+            except Exception:
+                pass
     out = []
     for solid in found:
         if solid.Volume == 0:

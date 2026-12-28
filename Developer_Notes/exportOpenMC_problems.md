@@ -75,7 +75,7 @@ of the points were allowed to be wrong.
 | Files | |
 |---|---|
 | COG_Expanded_simple_array, COG_TestExtrudeSketchBox, array-of-mother-daughter-vols-correct | cells overlap |
-| arrayTest-1, -1-a, -5, -7, polarArray, polarArray-7-\\* (4), polarArray-of-Part-base-xformed, polarArrray-of-orthoArray-of-Assembly, orthoArray-of-polarArray-of-Part, orthoArray_of_Cut, PathArray, pathArray-of-part, daughter_in_array | copies missing or in the wrong place |
+| arrayTest-1, -1-a, -5, -7, polarArray, polarArray-7-\* (4), polarArray-of-Part-base-xformed, polarArrray-of-orthoArray-of-Assembly, orthoArray-of-polarArray-of-Part, orthoArray_of_Cut, PathArray, pathArray-of-part, daughter_in_array | copies missing or in the wrong place |
 | mirrorTest-1c, -3, -3b, -3c | mirrored or original solids missing |
 | Loft | about 3 times too big |
 | Chamfer_and_fillet, Sweep, UnionTest, revolveTest-xaxis, revolveTester-5, -5-a, duplicated_bolts | part of the volume wrong; causes not looked into |

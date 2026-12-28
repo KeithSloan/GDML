@@ -2,8 +2,8 @@
 # Test the OpenMC CAD exporter: FreeCAD export -> geometry check -> OpenMC.
 #
 #   ./run_all.sh                      the designs in cases.py
-#   ./run_all.sh DIR_OR_FCSTD ...     saved designs, e.g. the FC_test_files of
-#                                     FreeCAD_GDML_Test_Collection
+#   ./run_all.sh DIR_OR_FILE ...      .FCStd and STEP files, e.g. FC_test_files
+#                                     of FreeCAD_GDML_Test_Collection
 #
 # Environment:
 #   FREECADCMD      default: newest /Applications/FreeCAD*.app, else freecadcmd
@@ -68,14 +68,16 @@ if [ $# -eq 0 ]; then
 else
     for arg in "$@"; do
         if [ -d "$arg" ]; then
-            find "$arg" -maxdepth 1 -name '*.FCStd' | sort
+            find "$arg" -maxdepth 1 \( -name '*.FCStd' -o -iname '*.step' \
+                -o -iname '*.stp' \) | sort
         else
             echo "$arg"
         fi
     done > "$out/files.txt"
     while IFS= read -r file; do
         file=$(cd "$(dirname "$file")" && pwd)/$(basename "$file")
-        one "$(basename "$file" .FCStd)" "$file" < /dev/null
+        name=$(basename "$file")
+        one "${name%.*}" "$file" < /dev/null
     done < "$out/files.txt"
 fi
 

@@ -300,61 +300,101 @@ def _territories(solid, found, diag, limit):
 # --- points and labels -----------------------------------------------------
 
 def _winding(tris, p):
-    a, b, c = (tris[:, i] - p for i in range(3))
-    la, lb, lc = (np.linalg.norm(v, axis=1) for v in (a, b, c))
-    det = np.einsum("ij,ij->i", a, np.cross(b, c))
-    den = (la * lb * lc + np.einsum("ij,ij->i", a, b) * lc
-           + np.einsum("ij,ij->i", b, c) * la
-           + np.einsum("ij,ij->i", c, a) * lb)
+    # written out by component: 20 times faster than np.cross and norm
+    ax, ay, az, bx, by, bz, cx, cy, cz = \
+        (tris - p).reshape(-1, 9).T
+    la = np.sqrt(ax * ax + ay * ay + az * az)
+    lb = np.sqrt(bx * bx + by * by + bz * bz)
+    lc = np.sqrt(cx * cx + cy * cy + cz * cz)
+    det = (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz)
+           + az * (bx * cy - by * cx))
+    den = (la * lb * lc + (ax * bx + ay * by + az * bz) * lc
+           + (bx * cx + by * cy + bz * cz) * la
+           + (cx * ax + cy * ay + cz * az) * lb)
     return np.arctan2(det, den).sum() / (2 * math.pi)
 
 
 class _Labeller:
-    """Which points are inside the solid?  OCC's classifier takes 0.1 to
-    1 ms a point.  It is asked about every point near a face, edge or corner;
-    of the points spread over the volume, those on the same side of every
-    surface (auxiliary ones too) are classified by a few of them."""
+    """Which points are inside the solid?  Every point near a face, edge or
+    corner is classified; of the points spread over the volume, those on the
+    same side of every surface (auxiliary ones too) are classified by a few
+    of them.
 
-    def __init__(self, solid, surfaces, margin):
+    A mesh of the solid decides for points clear of it by more than the mesh
+    is out: the winding number is quick, and it is right.  OCC's classifier
+    takes 0.1 to 10 ms a point and can be wrong next to an edge, but is all
+    there is for the others."""
+
+    def __init__(self, solid, surfaces, natural, margin):
         self.solid, self.surfaces, self.margin = solid, surfaces, margin
-        self.mesh = None
+        self.natural = natural
         self.flat = all(type(f.Surface).__name__ == "Plane"
                         for f in solid.Faces)
+        self.deflection = 3e-4 * solid.BoundBox.DiagonalLength
+        self.tris = np.array(_facets(solid, self.deflection))
+        volume = np.einsum("ij,ij->i", self.tris[:, 0], np.cross(
+            self.tris[:, 1], self.tris[:, 2])).sum() / 6
+        self.closed = abs(volume / solid.Volume - 1) < 0.02
+        self.fine, self.quick = None, False
+        if self.closed and not self.flat:
+            # is the winding number of the finer mesh quicker than OCC?
+            self.fine = np.array(_facets(solid, self.deflection / 15))
+            probe = 0.5 * (self.tris[::len(self.tris) // 7 + 1, 0]
+                           + _v(solid.BoundBox.Center))
+            t0 = time.perf_counter()
+            for p in probe:
+                _winding(self.fine, p)
+            t1 = time.perf_counter()
+            for p in probe:
+                self.inside(p)
+            self.quick = t1 - t0 < time.perf_counter() - t1
 
     def inside(self, p):
         from FreeCAD import Vector
         return self.solid.isInside(Vector(*p), 1e-7, False)
 
-    def usable(self, pts, natural):
+    def usable(self, pts):
         ok = np.ones(len(pts), dtype=bool)
-        for s in self.surfaces[:natural]:
+        for s in self.surfaces[:self.natural]:
             ok &= s.distance(pts) > self.margin
         return ok
 
     def each(self, pts):
-        return np.array([self.inside(p) for p in pts], dtype=bool)
+        if not len(pts):
+            return np.zeros(0, dtype=bool)
+        if not self.closed:
+            return np.array([self.inside(p) for p in pts], dtype=bool)
+        out, sure = self.referee(pts) if self.quick else self.vote(pts)
+        for i in np.flatnonzero(~sure):
+            out[i] = self.inside(pts[i])
+        return out
 
     def signs(self, pts):
         return np.column_stack([s.f(pts) > 0 for s in self.surfaces])
 
-    def vote(self, pts, natural):
-        """OCC's answer can be wrong next to an edge, on whole patches at
-        times.  Referee: the winding number of a mesh of the solid, for
-        points clear of it by more than the mesh is out.  Returns the labels
-        and which of them can be relied on."""
-        room = np.min([s.distance(pts) for s in self.surfaces[:natural]],
-                      axis=0)
-        if self.mesh is None:
-            d = 1e-3 * self.solid.BoundBox.DiagonalLength
-            self.mesh = d, np.array(_facets(self.solid.copy(True, False), d))
-        deflection, tris = self.mesh
-        sure = (room > 2 * deflection) | self.flat
+    def vote(self, pts, finer=False):
+        """The labels according to the mesh, and which of them can be relied
+        on.  finer: a second mesh for the points the first is not sure of."""
+        room = np.min([s.distance(pts)
+                       for s in self.surfaces[:self.natural]], axis=0)
+        sure = (room > 2 * self.deflection) | self.flat
         out = np.zeros(len(pts), dtype=bool)
         for i in np.flatnonzero(sure):
-            out[i] = _winding(tris, pts[i]) > 0.5
+            out[i] = _winding(self.tris, pts[i]) > 0.5
+        if finer and not sure.all():
+            if self.fine is None:
+                self.fine = np.array(_facets(self.solid,
+                                             self.deflection / 15))
+            for i in np.flatnonzero(~sure
+                                    & (room > 2 * self.deflection / 15)):
+                sure[i] = True
+                out[i] = _winding(self.fine, pts[i]) > 0.5
         return out, sure
 
-    def settle(self, pts, labels, natural):
+    def referee(self, pts):
+        return self.vote(pts, finer=True)
+
+    def settle(self, pts, labels):
         """Ask again about points that disagree with most of the others on
         the same side of every surface, or that have hardly any others."""
         _, group, count = np.unique(np.packbits(self.signs(pts), axis=1),
@@ -366,7 +406,7 @@ class _Labeller:
                              | ((share[group] > 0) & (share[group] < 1)
                                 & (labels != (share[group] > 0.5))))
         if len(odd):
-            labels[odd], sure = self.vote(pts[odd], natural)
+            labels[odd], sure = self.vote(pts[odd], finer=self.quick)
             keep = np.ones(len(pts), dtype=bool)
             keep[odd[~sure]] = False
             return pts[keep], labels[keep]
@@ -570,7 +610,7 @@ def _thorough(surfaces, natural, region, labeller, lo, hi, rng, n=40000):
     all is well, else the points that are wrong and their labels."""
     size = hi - lo
     pts = lo - 0.02 * size + rng.random((n, 3)) * 1.04 * size
-    pts = pts[labeller.usable(pts, natural)]
+    pts = pts[labeller.usable(pts)]
     used = sorted(surface_numbers(region) | set(range(1, natural + 1)))
     signs = np.column_stack([surfaces[k - 1].f(pts) > 0 for k in used])
     _, first, group = np.unique(np.packbits(signs, axis=1), axis=0,
@@ -588,14 +628,14 @@ def _thorough(surfaces, natural, region, labeller, lo, hi, rng, n=40000):
     bad = np.flatnonzero(labeller.each(pts) != said)
     if not len(bad):
         return None
-    truth, sure = labeller.vote(pts[bad], natural)
+    truth, sure = labeller.referee(pts[bad])
     bad = bad[sure & (truth != said[bad])]
     if not len(bad):
         return None
     return pts[bad], ~said[bad]
 
 
-def solidRegion(solid, rounds=12, points=None, seed=1):
+def solidRegion(solid, rounds=40, points=None, seed=1):
     """Exact region of a solid whose faces all lie on planes, quadrics or
     tori.  Raises ValueError when that is not possible."""
     box = solid.BoundBox
@@ -617,6 +657,11 @@ def solidRegion(solid, rounds=12, points=None, seed=1):
     natural = len(found.items)
     if natural > 400:
         raise ValueError(f"{natural} different surfaces")
+    if natural > 60:
+        from FreeCAD import Console
+        Console.PrintMessage(
+            f"OpenMC: working out an exact region for a solid with {natural} "
+            f"surfaces, {MAX_SECONDS} s at most\n")
     territories = _territories(solid, found, diag, 400)
     for s in aux + _auxiliary(solid, diag):
         found.add(s)
@@ -628,21 +673,21 @@ def solidRegion(solid, rounds=12, points=None, seed=1):
         found.add(Plane(n, hi[i]))
     surfaces = found.items
     rng = np.random.default_rng(seed)
-    labeller = _Labeller(solid, surfaces, 1e-6 * diag + 2e-5)
+    labeller = _Labeller(solid, surfaces, natural, 1e-6 * diag + 2e-5)
     n = points or min(3000, 700 + 40 * len(solid.Faces))
     start = time.perf_counter()
     labeller.each(probe)
     each = (time.perf_counter() - start) / len(probe)
-    n = max(200, min(n, int(0.8 / each)))         # B-spline faces are slow
+    n = max(200, min(n, int(0.8 / each)))
 
     def draw():
         spread, near = _points(solid, (lo, hi), diag, rng, n)
-        spread = spread[labeller.usable(spread, natural)]
-        near = near[labeller.usable(near, natural)]
+        spread = spread[labeller.usable(spread)]
+        near = near[labeller.usable(near)]
         pts = np.vstack([near, spread])
         labels = np.concatenate([labeller.each(near),
                                  labeller.grouped(spread)])
-        return labeller.settle(pts, labels, natural)
+        return labeller.settle(pts, labels)
 
     pts, y = draw()
     if not y.any():
@@ -650,6 +695,8 @@ def solidRegion(solid, rounds=12, points=None, seed=1):
     clean, wrong, checked = 0, np.zeros(0, dtype=bool), set()
     for _ in range(rounds):
         while True:
+            if time.perf_counter() - start > MAX_SECONDS:
+                raise ValueError(f"too complex, {natural} surfaces")
             learner = _Learner(list(surfaces), natural, territories, pts, y,
                                checked)
             try:
@@ -659,7 +706,7 @@ def solidRegion(solid, rounds=12, points=None, seed=1):
                 raise ValueError(str(e))
             except _Doubtful as e:
                 few = np.array(e.args[0])
-                y[few], sure = labeller.vote(pts[few], natural)
+                y[few], sure = labeller.referee(pts[few])
                 checked.update(few.tolist())
                 # an undecidable point is moved out of the way
                 pts[few[~sure]], y[few[~sure]] = pts[0], y[0]
@@ -668,8 +715,10 @@ def solidRegion(solid, rounds=12, points=None, seed=1):
         wrong = said != truth
         if wrong.any():
             check = np.flatnonzero(wrong)
-            truth[check], sure = labeller.vote(fresh[check], natural)
-            truth[check[~sure]] = said[check[~sure]]
+            truth[check], sure = labeller.referee(fresh[check])
+            keep = np.ones(len(fresh), dtype=bool)
+            keep[check[~sure]] = False
+            fresh, truth, said = fresh[keep], truth[keep], said[keep]
             wrong = said != truth
         if wrong.any():
             clean = 0
@@ -677,7 +726,7 @@ def solidRegion(solid, rounds=12, points=None, seed=1):
             near = bad[:, None, :] + rng.normal(size=(len(bad), 10, 3)) \
                 * 2e-3 * diag
             near = near.reshape(-1, 3)
-            near = near[labeller.usable(near, natural)]
+            near = near[labeller.usable(near)]
             pts = np.vstack([pts, fresh, near])
             y = np.concatenate([y, truth, labeller.each(near)])
         else:
@@ -912,14 +961,25 @@ def sharedBlocks(polygonSets):
     return f.surfaces(), found
 
 
+def _mesh(shape, deflection, angle=0.3):
+    """Points and triangles.  Shape.tessellate has a fixed, small angle: it
+    makes thousands of facets of a small fillet."""
+    import MeshPart
+    pts, tris = MeshPart.meshFromShape(
+        Shape=shape.copy(True, False),       # without any display mesh
+        LinearDeflection=deflection, AngularDeflection=angle,
+        Relative=False).Topology
+    return np.array([_v(p) for p in pts]), np.array(tris)
+
+
 def _facets(shape, deflection):
-    pts, tris = shape.tessellate(deflection)
-    pts = np.array([_v(p) for p in pts])
-    return [pts[list(t)] for t in tris]
+    pts, tris = _mesh(shape, deflection)
+    return list(pts[tris])
 
 
 FACETS_IN_BLOCK = 40       # OpenMC looks at one block at a time
-MAX_FACETS = 3000          # unless a deflection is asked for
+MAX_FACETS = 5000          # unless a deflection is asked for
+MAX_SECONDS = 300          # for an exact region, else the solid is faceted
 
 
 def _keepVolume(pts, tris, volume, deflection):
@@ -955,19 +1015,27 @@ def _keepVolume(pts, tris, volume, deflection):
 
 
 def facetedRegion(solid, reason, deflection=None):
-    limit = 50000 if deflection else MAX_FACETS
-    deflection = deflection or 1e-3 * solid.BoundBox.DiagonalLength
-    while True:
-        clean = solid.copy(True, False)      # without any display mesh
-        pts, tris = clean.tessellate(deflection)
-        if len(tris) <= limit:
-            break
-        deflection *= 1.4
-    pts, tris = np.array([_v(p) for p in pts]), np.array(tris)
+    if deflection:
+        pts, tris = _mesh(solid, deflection)
+        if len(tris) > 50000:
+            raise ValueError(f"{len(tris)} facets with a deflection of "
+                             f"{deflection:g} mm")
+    else:
+        deflection = 1e-3 * solid.BoundBox.DiagonalLength
+        for angle in (0.3, 0.5, 0.8):
+            pts, tris = _mesh(solid, deflection, angle)
+            if len(tris) <= MAX_FACETS:
+                break
+        while len(tris) > MAX_FACETS:
+            deflection *= 1.4
+            pts, tris = _mesh(solid, deflection, 0.8)
+            if deflection > solid.BoundBox.DiagonalLength:
+                break
     facets = list(_keepVolume(pts, tris, solid.Volume, deflection)[tris])
     c = polyhedronRegion(facets, method="faceted")
     c.error = abs(c.volume - solid.Volume) / max(solid.Volume, 1e-300)
     c.note = (f"{reason}: {len(facets)} flat facets, "
+              f"at most {deflection:.2g} mm out, "
               f"volume {100 * (c.volume / solid.Volume - 1):+.2f} %")
     return c
 
@@ -979,7 +1047,7 @@ def convertSolid(solid, deflection=None):
         solid.reverse()
     if all(type(f.Surface).__name__ == "Plane" for f in solid.Faces):
         try:
-            c = polyhedronRegion(_facets(solid.copy(True, False), 1.0))
+            c = polyhedronRegion(_facets(solid, 1.0))
             if abs(c.volume - solid.Volume) <= 1e-6 * solid.Volume:
                 return c
         except ValueError:

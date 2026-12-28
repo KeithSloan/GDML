@@ -46,8 +46,23 @@ export, compare with FreeCAD's solids point by point, then load and run in
 OpenMC (no nuclear data needed). 28 December 2026, FreeCAD 26.3.0 and OpenMC
 0.16.0 on Linux: 81 of 81 files of `FC_test_files` (branch `test_FC_26.3`) and
 19 of 19 designs built by the tests passed, with no lost particles at 20,000
-particles each. In two files (PathArray, array-of-array-of-solid) solids stick
-out of the world volume and are cut off there, with a warning.
+particles each. So did 17 STEP files from CAD_Files_Git (`run_all.sh` takes
+STEP files too), but mps_dcdc_mtu1_mc_a with only 100 particles: parts of it
+overlap a faceted one, which makes OpenMC very slow.
+
+| STEP file | solids | exact | faceted | export, s |
+|---|---|---|---|---|
+| dm1-id-214 (bracket, bolts, nuts) | 7 | 7 | | 15 |
+| RSA0N11M9A0J | 65 | 65 | | 1 |
+| LTR-553ALS-WA | 13 | 13 | | 1 |
+| control chamber cap | 1 | 1 | | 0.1 |
+| nist_ctc_01_asme1_rd | 1 | 1 | | 137 |
+| nist_ftc_09_asme1_rd | 1 | 1 | | 233 |
+| Stool 01 | 76 | 72 | 4 | 46 |
+| mps_dcdc_mtu1_mc_a | 35 | 32 | 3 | 64 |
+| Assembly_Test | 4 | 1 | 3 | 9 |
+| nist_ftc_06_asme1_rd | 1 | | 1, after trying for 5 minutes | 344 |
+| 1485 Bottom Tub, Arm 150 Straight, adaptor, control chamber, venturi tube, targetcad-PartTarget-2, nist_ctc_05_asme1_rd | 1 each | | 1 each | 4 to 11 |
 
 ### Geant4
 

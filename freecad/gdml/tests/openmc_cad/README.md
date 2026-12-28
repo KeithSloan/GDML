@@ -4,6 +4,7 @@
 cd freecad/gdml/tests/openmc_cad
 ./run_all.sh                                          # designs in cases.py
 ./run_all.sh ~/Workbenches/FreeCAD_GDML_Test_Collection/FC_test_files
+./run_all.sh part.step "another part.stp"             # STEP files work too
 ```
 
 On macOS the newest FreeCAD in /Applications is used; set `FREECADCMD` for
