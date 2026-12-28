@@ -2478,7 +2478,9 @@ class AddTessellateWidget(QtGui.QWidget):
         else:
             mshLenFromPoint = _fcDefaultMeshLen
         self.meshType = QtGui.QComboBox()
-        self.meshType.addItems(["Triangular", "Quadrangular", "Parallelograms"])
+        # Gmsh's Parallelograms algorithm (9) is not offered: it can segfault,
+        # which takes FreeCAD down with it.
+        self.meshType.addItems(["Triangular", "Quadrangular"])
         self.maxLen = iField("Max Length", 5, mshMaxLen)
         self.curveLen = iField("Curve Length", 5, mshCurveLen)
         self.pointLen = iField("Length from Point", 5, mshLenFromPoint)
@@ -2709,7 +2711,8 @@ class AddMinTessellateTask:
 
         #print("Action Min Gmsh : " + self.obj.Name)
         print("Action Min Gmsh : " + self.obj.Label)
-        initialize()
+        if not initialize():
+            return
         #print("Object " + self.obj.Name)
         print("Object " + self.obj.Label)
         self.operationType = 1
@@ -2889,8 +2892,9 @@ class AddTessellateTask:
         from .GDMLObjects import GDMLGmshTessellated, GDMLTriangular
 
         print("Action Gmsh : " + self.obj.Name)
-        initialize()
-        typeDict = {'Triangular': 6, 'Quadrangular': 8, 'Parallelograms': 9}
+        if not initialize():
+            return
+        typeDict = {'Triangular': 6, 'Quadrangular': 8}
         print("Object " + self.obj.Label)
         self.operationType = 1
         obj2Mesh = self.obj
@@ -2949,8 +2953,7 @@ class AddTessellateTask:
                     self.tess.addProperty(
                         "App::PropertyEnumeration","meshType","GmshParms", \
                             "Mesh Type")
-                    self.tess.meshType = ["Triangular", "Quadrangular", \
-                            "Parallelograms"]
+                    self.tess.meshType = ["Triangular", "Quadrangular"]
                     self.tess.meshType = self.tess.meshType.index(mshType)
                     self.tess.addProperty(
                         "App::PropertyLength","meshMaxLen","GmshParms", \
@@ -3551,7 +3554,8 @@ class TetrahedronFeature:
 
         for obj in FreeCADGui.Selection.getSelection():
             print("Action Tetrahedron")
-            initialize()
+            if not initialize():
+                return
             if meshObj(obj, 3) is True:
                 tetraheds = getTetrahedrons()
                 if tetraheds is not None:

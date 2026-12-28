@@ -4444,7 +4444,8 @@ class GDMLGmshTessellated(GDMLsolid):
     def reMesh(self, fp):
         from .GmshUtils import initialize, meshObj, getVertex, getFacets
 
-        initialize()
+        if not initialize():
+            return
         meshObj(fp.Proxy.SourceObj, 2, True, fp.Proxy.Object)
         self.facets = getFacets()
         self.vertex = getVertex()

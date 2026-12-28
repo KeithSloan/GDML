@@ -94,6 +94,8 @@ Two Gmsh-based commands:
 - **Gmsh Tessellate** — full Gmsh panel; user controls mesh type and characteristic lengths, iterative re-meshing before commit.
 - **Gmsh Min Tessellate** — STL-based recombination; produces minimal quad-dominant mesh (e.g. 6 quads for a cube vs 12 triangles).
 
+`GmshUtils.initialize()` returns `False` (after telling the user) when gmsh is unusable; callers must stop. Do not offer Gmsh algorithm 9 (it segfaults), and do not use algorithm 8 for quads (it cuts across curved faces): see `setMeshParms()`.
+
 Both commands:
 1. Create a `GmshTessellated` sibling object in the document tree.
 2. Set `exportFlag = False` on the original source object so it is suppressed from GDML export.

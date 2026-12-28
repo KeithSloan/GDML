@@ -41,7 +41,103 @@ This Script includes the GUI Commands of the GDML module
 # The Python version in use is reported in the ImportError message below.
 
 _py_version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-_py_executable = sys.executable
+
+
+def _findPython():
+    """
+    Path of the Python interpreter that belongs to this FreeCAD.
+
+    Inside FreeCAD sys.executable is often the FreeCAD binary itself
+    (e.g. .../Contents/Resources/bin/freecad), which cannot run
+    "-m pip", so look for the interpreter shipped next to it.
+    """
+    exe = sys.executable or ""
+    if os.path.basename(exe).lower().startswith("python"):
+        return exe
+    major, minor = sys.version_info[:2]
+    folders = [os.path.dirname(exe), os.path.join(sys.prefix, "bin"), sys.prefix]
+    names = [f"python{major}.{minor}", f"python{major}", "python", "python.exe"]
+    for folder in folders:
+        for name in names:
+            path = os.path.join(folder, name)
+            if folder and os.path.isfile(path):
+                return path
+    return f"/path/to/FreeCAD/python{major}.{minor}"
+
+
+_py_executable = _findPython()
+
+
+def _bundledGmshVersion():
+    """
+    Version of the Gmsh library shipped with FreeCAD, e.g. "4.15.2",
+    or None. Taken from the library file name, so it may be just "4.15".
+    """
+    import glob
+    import re
+
+    found = []
+    for folder in ("lib", "bin", os.path.join("Library", "bin")):
+        pattern = os.path.join(glob.escape(sys.prefix), folder, "*gmsh*")
+        for path in glob.glob(pattern):
+            match = re.match(
+                r"(?:lib)?gmsh(?:\.so)?[.-](\d+\.\d+(?:\.\d+)?)(?:\.dylib|\.dll)?$",
+                os.path.basename(path),
+            )
+            if match:
+                found.append(match.group(1))
+    return max(found, key=len) if found else None
+
+
+def _addonPackageDir():
+    """FreeCAD's per-user pip folder for this Python, if it is on sys.path."""
+    name = f"py{sys.version_info.major}{sys.version_info.minor}"
+    for path in sys.path:
+        head, tail = os.path.split(os.path.normpath(path))
+        if tail == name and os.path.basename(head) == "AdditionalPythonPackages":
+            return path
+    return None
+
+
+def gmshInstallCommand():
+    """
+    pip command that installs a gmsh module suited to this FreeCAD.
+
+    When FreeCAD ships the Gmsh library the module must match its version,
+    and goes in the per-user package folder: a plain install would write
+    pip's own copy of the library over FreeCAD's.
+    """
+    version = _bundledGmshVersion()
+    target = _addonPackageDir() if version else None
+    if version is None:
+        spec = "gmsh<5"  # Gmsh 5 is untested with this workbench
+    elif version.count(".") == 2:
+        spec = f"gmsh=={version}"
+    else:
+        spec = f"gmsh=={version}.*"
+    command = f'"{_py_executable}" -m pip install '
+    if target:
+        # No --upgrade: with --target it replaces the shared bin and share
+        # folders, removing files that belong to other packages.
+        command += f'--target "{target}" '
+    else:
+        command += "--upgrade "
+    return command + f'"{spec}"'
+
+
+def _reportGmshProblem(text):
+    """Report View always, plus a dialog when the GUI is up."""
+    FreeCAD.Console.PrintError(f"[GmshUtils] {text}\n")
+    if FreeCAD.GuiUp:
+        from PySide import QtCore, QtWidgets
+
+        box = QtWidgets.QMessageBox()
+        box.setIcon(QtWidgets.QMessageBox.Warning)
+        box.setWindowTitle("Gmsh not available")
+        box.setText(text)
+        box.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        box.exec_() if hasattr(box, "exec_") else box.exec()
+
 
 try:
     import gmsh
@@ -53,7 +149,7 @@ except ImportError as _gmsh_import_error:
         f"[GmshUtils] Failed to import gmsh: {_gmsh_import_error}\n"
         f"  FreeCAD is running Python {_py_version} ({_py_executable})\n"
         f"  Install gmsh for this Python:\n"
-        f"    {_py_executable} -m pip install gmsh\n"
+        f"    {gmshInstallCommand()}\n"
     )
 
 
@@ -107,7 +203,7 @@ def check_python_version_match():
                 f" ({gmsh_file})\n"
                 f"  Gmsh operations will likely fail."
                 f" Reinstall gmsh for FreeCAD's Python:\n"
-                f"    {_py_executable} -m pip install --upgrade gmsh\n"
+                f"    {gmshInstallCommand()}\n"
             )
             return False
         else:
@@ -145,25 +241,39 @@ def Gmsh(obj):
 
 
 def initialize():
+    """
+    Start Gmsh and set the default options.
+
+    Returns True when Gmsh is ready. On False the problem has already been
+    reported and the caller must not make any further gmsh calls.
+    """
     if not _GMSH_AVAILABLE:
-        FreeCAD.Console.PrintError(
-            f"[GmshUtils] Cannot initialize: gmsh is not installed for "
-            f"Python {_py_version} ({_py_executable})\n"
+        _reportGmshProblem(
+            f"The gmsh Python library could not be loaded by FreeCAD's "
+            f"Python {_py_version}.\n\n"
+            f"Install it from a terminal, then restart FreeCAD:\n\n"
+            f"{gmshInstallCommand()}"
         )
-        return
+        return False
     check_python_version_match()
     print(f"[GmshUtils] FreeCAD Python {_py_version} — Gmsh API {gmsh.GMSH_API_VERSION}")
     try:
         gmsh.initialize()
     except Exception as e:
-        print(f"Gmsh initialize failed: {e}")
-        print("Gmsh shared library must be accessible to FreeCAD's Python")
+        _reportGmshProblem(
+            f"Gmsh initialize failed: {e}\n\n"
+            f"The Gmsh shared library must be accessible to FreeCAD's Python."
+        )
+        return False
     gmsh.clear()
     gmsh.option.setNumber("Mesh.Algorithm3D", 1)
     gmsh.option.setNumber("Mesh.Algorithm", 6)
     # gmsh.option.setNumber("Geometry.OCCFixDegenerated", 1)
     gmsh.option.setNumber("Mesh.SaveGroupsOfNodes", 1)
     gmsh.option.setNumber("Mesh.SaveAll", 0)
+    # gmsh.clear() keeps options, so undo any earlier quad meshing
+    gmsh.option.setNumber("Mesh.RecombineAll", 0)
+    gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 1)  # Gmsh default
     # gmsh.option.setNumber("Mesh.OptimizeNetgen", 1)
     # Netgen crashes
     try:
@@ -188,6 +298,7 @@ def initialize():
     gmsh.option.setNumber("Mesh.CharacteristicLengthFromCurvature", 1e9)
     gmsh.option.setNumber("Mesh.CharacteristicLengthMin", 1.0)
     gmsh.option.setNumber("Mesh.CharacteristicLengthFromPoints", 1e9)
+    return True
 
 
 def maxCord(bbox):
@@ -222,7 +333,14 @@ def setMinMeshParms(lm, lc, lp):
 
 
 def setMeshParms(algol, lm, lc, lp):
-    gmsh.option.setNumber("Mesh.Algorithm", algol)
+    # algol 8 means "quads". Gmsh's own algorithm 8 cuts across curved faces
+    # at coarse lengths (a cylinder lost up to half its volume), so mesh with
+    # 6 and pair up the triangles. Simple recombination (0) keeps facet
+    # orientation consistent; the default (1) flipped some on real parts.
+    quads = algol == 8
+    gmsh.option.setNumber("Mesh.Algorithm", 6 if quads else algol)
+    gmsh.option.setNumber("Mesh.RecombineAll", 1 if quads else 0)
+    gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 0 if quads else 1)
     gmsh.option.setNumber("Mesh.CharacteristicLengthMax", lm)
     gmsh.option.setNumber("Mesh.CharacteristicLengthFromCurvature", lc)
     gmsh.option.setNumber("Mesh.CharacteristicLengthFromPoints", lp)

@@ -69,39 +69,38 @@ The easiest way to install the workbench:
 
 ### Installing gmsh
 
-Gmsh must be installed for **the same Python interpreter that FreeCAD uses**. If there is a version mismatch, the workbench will display an error message showing exactly which Python version FreeCAD is running and the correct install command to use.
+The gmsh module must be installed for **the same Python interpreter that FreeCAD uses**, and must match the Gmsh library if FreeCAD ships one.
 
-To find which Python FreeCAD uses, open a terminal and run:
+**Easiest way:** run any Gmsh command, for example **Gmsh Tessellate**. If gmsh is missing, the workbench shows a dialog with the exact install command for your FreeCAD. Copy it into a terminal, run it, then restart FreeCAD.
 
-```bash
-freecad -c
-import sys
-print(sys.version)
-print(sys.executable)
-```
+The sections below are for installing by hand. FreeCAD's `sys.executable` can be the FreeCAD program itself, which cannot run `-m pip`; use the `python` in the same folder.
 
-Then install gmsh targeting that Python:
+#### macOS (FreeCAD 26.3 / Python 3.13)
+
+FreeCAD 26.3 ships the Gmsh 4.15.2 library, so install the matching module into FreeCAD's own package folder:
 
 ```bash
-# Using FreeCAD's Python directly (replace path as shown above):
-/path/to/freecad-python -m pip install gmsh
-
-# Or using pip with an explicit target directory:
-pip install --upgrade --target /path/to/freecad/site-packages gmsh
+/Applications/FreeCAD_26.3.app/Contents/Resources/bin/python -m pip install \
+  --target "$HOME/Library/Application Support/FreeCAD/v26-3/AdditionalPythonPackages/py313" \
+  "gmsh==4.15.2"
 ```
+
+Do not leave out `--target` here: a plain install can overwrite FreeCAD's copy of the Gmsh library.
 
 #### macOS (FreeCAD 1.0.0 / Python 3.11)
 
 ```bash
-/Applications/FreeCAD\ 1.0.0.app/Contents/Resources/bin/python3.11 -m pip install gmsh
+/Applications/FreeCAD\ 1.0.0.app/Contents/Resources/bin/python3.11 -m pip install "gmsh<5"
 ```
 
 #### Windows (FreeCAD installed on D:\\)
 
 ```bat
 D:\FreeCAD\bin\python -m pip install --upgrade pip
-D:\FreeCAD\bin\python -m pip install --target="D:\FreeCAD\bin\Lib\site-packages" gmsh
+D:\FreeCAD\bin\python -m pip install --target="D:\FreeCAD\bin\Lib\site-packages" "gmsh<5"
 ```
+
+> Gmsh 5 has not been tested with this workbench.
 
 #### Verifying gmsh is correctly installed
 
@@ -171,7 +170,14 @@ Creates a GDML tessellated solid from any FreeCAD shape using FreeCAD's built-in
 ### Tessellate with Gmsh
 ![GDML Tessellate Gmsh icon](freecad/gdml/Resources/icons/GDML_Tessellate_Gmsh.svg)
 
-Opens a Gmsh panel with controls for mesh type (Triangular, Quadrangular, Parallelogram) and characteristic lengths. Allows iterative re-meshing before committing. As with Gmsh Min Tessellate, the original source object is suppressed from GDML export and only the resulting **GmshTessellated** object is written.
+Opens a Gmsh panel with controls for mesh type (Triangular, Quadrangular) and characteristic lengths. Allows iterative re-meshing before committing.
+
+- **Triangular** — triangles only.
+- **Quadrangular** — mostly quads, with triangles where facets do not pair up. Before 2.2.21 this option produced only triangles and could cut across curved faces at coarse settings, so re-mesh curved parts made with it.
+
+The Parallelograms option was removed in 2.2.21 because it could crash Gmsh, and FreeCAD with it.
+
+As with Gmsh Min Tessellate, the original source object is suppressed from GDML export and only the resulting **GmshTessellated** object is written.
 
 ### Gmsh Min Tessellate
 ![GDML Gmsh Min icon](freecad/gdml/Resources/icons/GDML_Tess_Gmsh_Min.svg)
