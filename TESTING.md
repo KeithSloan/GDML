@@ -38,6 +38,17 @@ the GUI (the result must match the GUI export). The three runs are listed in
 the test repo's
 [`autotest/CHECKLISTS.md`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/blob/main/autotest/CHECKLISTS.md).
 
+### OpenMC from CAD
+
+`exportOpenMC_CAD.py` has its own pipeline,
+[`freecad/gdml/tests/openmc_cad/run_all.sh`](freecad/gdml/tests/openmc_cad/README.md):
+export, compare with FreeCAD's solids point by point, then load and run in
+OpenMC (no nuclear data needed). 28 December 2026, FreeCAD 26.3.0 and OpenMC
+0.16.0 on Linux: 81 of 81 files of `FC_test_files` (branch `test_FC_26.3`) and
+19 of 19 designs built by the tests passed, with no lost particles at 20,000
+particles each. In two files (PathArray, array-of-array-of-solid) solids stick
+out of the world volume and are cut off there, with a warning.
+
 ### Geant4
 
 Every exported GDML file is then loaded into Geant4 with Munther Hindi's
