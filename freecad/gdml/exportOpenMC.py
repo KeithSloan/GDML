@@ -846,6 +846,10 @@ def to_weight_fractions(nuclide_list):
             nuc['fraction'] *= nuclide_table[nuc['nuclide']].atomic_weight
             nuc['type'] = 'wo'
     total = sum(nuc['fraction'] for nuc in nuclide_list)
+    if total == 0:
+        print(f"*** {nuclide_list[0]['nuclide']} ...: element has no natural isotopes. "
+              "Define it with isotopes in the document ***")
+        return nuclide_list
     for nuc in nuclide_list:
         nuc['fraction'] /= total
     return nuclide_list
@@ -876,8 +880,8 @@ def material_nuclides(mat):
 
     mat_obj = FreeCAD.ActiveDocument.getObject(mat)
     if mat_obj is None:
-        # perhaps the minus in the name. clean the name
-        mat = mat.replace('-', '_')
+        # perhaps a minus or a dot in the name. clean the name
+        mat = re.sub(r'\W', '_', mat)
         mat_obj = FreeCAD.ActiveDocument.getObject(mat)
         print(f"Cannot find object with name {mat}")
 
@@ -1011,9 +1015,9 @@ def createMaterials(group):
         '''
 
 
-        # hyphens are wreaking havoc in getting properties from labels.
+        # hyphens and dots are wreaking havoc in getting properties from labels.
         # so replace them with underscores
-        mat = mat.replace('-', '_')
+        mat = re.sub(r'\W', '_', mat)
         obj = FreeCAD.ActiveDocument.getObject(mat)
 
         if hasattr(obj, "Tvalue"):
@@ -3198,7 +3202,7 @@ class GDMLElTubeExporter(SolidExporter):
 
     def generate_surfaces(self):
         axis = Vector(0, 0, 1)
-        mul = self.getMult(self.obj)
+        mul = self.getMult()
 
         D = mul*self.obj.dz
         center = Vector(0, 0, 0)
@@ -3719,13 +3723,13 @@ class GDMLHypeExporter(SolidExporter):
                 if v.z in planes_dict:
                     plane = planes_dict[v.z]
                 else:
-                    plane = PlaneSurfaceExporter(", Vector(0, 0, 1", v.z)
+                    plane = PlaneSurfaceExporter("", Vector(0, 0, 1), v.z)
                     self.surfaces.append(plane)
                 if v==v0:
-                    edge_region += f"+{plane.id} "
-                else:
                     edge_region += f"-{plane.id} "
-            outer_region = outer_region.union(edge_region)
+                else:
+                    edge_region += f"+{plane.id} "
+            outer_region = outer_region.union(Region(edge_region))
 
         self.region = outer_region
 
@@ -3747,13 +3751,13 @@ class GDMLHypeExporter(SolidExporter):
                     if v.z in planes_dict:
                         plane = planes_dict[v.z]
                     else:
-                        plane = PlaneSurfaceExporter(", Vector(0, 0, 1", v.z)
+                        plane = PlaneSurfaceExporter("", Vector(0, 0, 1), v.z)
                         self.surfaces.append(plane)
                     if v == v0:
-                        edge_region += f"+{plane.id} "
-                    else:
                         edge_region += f"-{plane.id} "
-                inner_region = inner_region.union(edge_region)
+                    else:
+                        edge_region += f"+{plane.id} "
+                inner_region = inner_region.union(Region(edge_region))
 
             self.region = self.region.cut(inner_region)
 
