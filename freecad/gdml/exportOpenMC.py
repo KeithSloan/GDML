@@ -385,7 +385,7 @@ def gen_element_table(file_name):
             isotope = Isotope(nuclide, atomic_weight, fraction, elementIsotopes)
             isotopes_list.append(isotope)
             tot_fraction += fraction
-            average_atomic_weight += atomic_weight
+            average_atomic_weight += fraction * atomic_weight
 
             # sanity check for typos
             nuclide_element = nuclide[:len(sym)]
@@ -398,7 +398,10 @@ def gen_element_table(file_name):
                 print(
                     f" {nuclide} atomic wieght {atomic_weight} different than mass number by more than 0.5%. Please check")
 
-        average_atomic_weight = average_atomic_weight / len(isotopes_list)
+        if tot_fraction != 0:
+            average_atomic_weight = average_atomic_weight / tot_fraction
+        else:  # no natural isotopes
+            average_atomic_weight = isotopes_list[0].atomic_weight
         elementIsotopes.atomic_weight = average_atomic_weight
         table[sym] = elementIsotopes
         # sanity check
@@ -826,8 +829,7 @@ def merge_lists(list1, list2):
         typ = nuc_dict['type']
         if nuclide in merged_dict:
             frac += merged_dict[nuclide][0]
-        else:
-            merged_dict[nuclide] = (frac, nuc_dict['type'])
+        merged_dict[nuclide] = (frac, nuc_dict['type'])
 
     combined_list = []
     for nuclide in merged_dict:
@@ -835,6 +837,18 @@ def merge_lists(list1, list2):
         combined_list.append(combined_dict)
 
     return combined_list
+
+
+def to_weight_fractions(nuclide_list):
+    ''' convert a nuclide list to weight fractions that add up to 1 '''
+    for nuc in nuclide_list:
+        if nuc['type'] == 'ao':
+            nuc['fraction'] *= nuclide_table[nuc['nuclide']].atomic_weight
+            nuc['type'] = 'wo'
+    total = sum(nuc['fraction'] for nuc in nuclide_list)
+    for nuc in nuclide_list:
+        nuc['fraction'] /= total
+    return nuclide_list
 
 
 def material_nuclides(mat):
@@ -868,8 +882,11 @@ def material_nuclides(mat):
         print(f"Cannot find object with name {mat}")
 
 
-    # A Chemical formula
-    if hasattr(mat_obj, 'formula'):
+    # A Chemical formula. Every G4_* material has a formula property, also the
+    # mixtures, so look at what it is made of: n is a number of atoms in a
+    # GDMLcomposite, and a fraction by weight in a GDMLfraction
+    if any(type(grp.Proxy).__name__ == 'GDMLcomposite'
+           for grp in mat_obj.Group):
         for grp in mat_obj.Group:
             element_count = grp.n
             # print(element_count)
@@ -896,39 +913,30 @@ def material_nuclides(mat):
     # in a mixture the fractions are weight fractions
     for grp in mat_obj.Group:
         mat_or_element = grp.Label[:grp.Label.find(' :')]
-        weight_fraction = float(grp.Label[1+grp.Label.find(':'):])
+        # not from the label: FreeCAD changes labels to keep them unique
+        weight_fraction = float(grp.n)
         sym = elementSymbol(mat_or_element)
         if sym is not None:  # The mixture involves a natural element
-            component_list = material_nuclides(mat_or_element)
+            # for a natural element, the isotope fractions are atomic fractions
+            # for mixtures (of elements) the fractions should be weight fractions
+            component_list = to_weight_fractions(material_nuclides(mat_or_element))
             for component in component_list:
-                isotopeName = component['nuclide']
-                isotopeObject = nuclide_table[isotopeName]
-                # for a natural element, the isotope fractions are atomic fractions
-                # for mixtures (of elements) the fractions should be weight fractions
-                # The components returned above are for an element an so need to convert to weight_fractions
-                component['fraction'] *= weight_fraction * isotopeObject.atomic_weight/isotopeObject.element.atomic_weight
-                component['type'] = 'wo'
+                component['fraction'] *= weight_fraction
             nuclide_list = merge_lists(nuclide_list, component_list)
             continue
 
         print(f"checking if {grp.Label} is defined in the Elements Group")
         elem_grp = elementGroup(mat_or_element)
         if elem_grp is not None:
-            for isotope in elem_grp.Group:
-                print(isotope.Label)
-                index = isotope.Label.find(' :')
-                print(index)
-                isotope_name = isotope.Label[:isotope.Label.find(' :')]
-                isotope_fraction = isotope.n
-                nuc_dict = {}
-                nuc_dict['nuclide'] = isotope_name
-                # in an element definition the isotope fractions are ATOMIC fractions,
-                # but here we are processing mixtures, the fractions should be WEIGHT fractions
-                # so we need to convert
-                isotopeObject = nuclide_table[isotope_name]
-                nuc_dict['fraction'] = weight_fraction*isotope_fraction * isotopeObject.atomic_weight/isotopeObject.element.atomic_weight
-                nuc_dict['type'] = 'wo'
-                nuclide_list.append(nuc_dict)
+            # in an element definition the isotope fractions are ATOMIC fractions,
+            # but in a mixture the fractions should be WEIGHT fractions
+            component_list = to_weight_fractions(
+                [{'nuclide': isotope.Label[:isotope.Label.find(' :')],
+                  'fraction': isotope.n, 'type': 'ao'}
+                 for isotope in elem_grp.Group])
+            for component in component_list:
+                component['fraction'] *= weight_fraction
+            nuclide_list = merge_lists(nuclide_list, component_list)
             continue
 
         # TODO: Should Check if the component is actually a Single isotope
@@ -936,21 +944,14 @@ def material_nuclides(mat):
         print(f"checking if {grp.Label} is defined in the Materials Group")
         mat_grp = materialGroup(mat_or_element)
         if mat_grp is not None:
-            fraction = float(grp.Label[grp.Label.find(':') + 1:])
             component_list = material_nuclides(mat_or_element)
-            if component_list is None:
+            if not component_list:
                 print(f"material component {mat_or_element} is not a material and not an element")
                 continue
-            # multiply the fractions in the returned list by the fraction of the material in the mixture
+            # a material fraction in a mixture is a weight fraction
+            component_list = to_weight_fractions(component_list)
             for component in component_list:
-                component['fraction'] *= fraction
-                # a material fraction in a mixture is a weight fraction
-                # the component might be an element and hence the resulting component might atomic fraction
-                # we check and compensate here
-                if component['type'] == 'ao':
-                    nuclideName = component['nuclide']
-                    nuclideObject = nuclide_table[nuclideName]
-                    component['fraction'] *= weight_fraction*nuclideObject.atomic_weight/nuclideObject.element.atomic_weight
+                component['fraction'] *= weight_fraction
             # update the current nuclide_list with that of the current material
             nuclide_list = merge_lists(nuclide_list, component_list)
 
@@ -2381,7 +2382,9 @@ class SurfaceExporter:
         return
 
     def mykey(self):
-        s = ""
+        # the type is part of the key: a sphere and a plane can have the
+        # same four coefficients
+        s = self.type
         for w in self.coeffs.strip().split():
             s += f" {float(w):.6e}"
         return s
@@ -3790,7 +3793,7 @@ class GDMLOrbExporter(SolidExporter):
     def generate_surfaces(self):
         mul = self.getMult()
         center = Vector(0, 0, 0)
-        radius = self.obj.rmin * mul
+        radius = self.obj.r * mul
         surf = SphereSurfaceExporter(f"{self.name()}", center, radius)
         self.surfaces.append(surf)
         self.region = Region(f"-{surf.id}")
@@ -4561,7 +4564,7 @@ class GDMLTwistedtrdExporter(GDMLTwistedSolidExporter):
         self.position_globally()
 
 
-class GDMLTwistedtrapExporter(SolidExporter):
+class GDMLTwistedtrapExporter(GDMLTwistedSolidExporter):
     def __init__(self, obj):
         super().__init__(obj)
 
