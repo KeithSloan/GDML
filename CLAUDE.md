@@ -18,7 +18,8 @@ All Python lives under `freecad/gdml/`.
 |------|------|
 | `importGDML.py` | GDML import, document structure creation, `processGDML`, `processGEANT4`, `processReactor`, `migrateReactorSubGroups` |
 | `exportGDML.py` | GDML export — solids, materials, tessellation, Gmsh shapes. `exportWorld(world, path)` / `exportDocument(fcstd, path)` export without the GUI or the selection; `_beginExport()` resets all per-export state (add any new module/class-level cache there) |
-| `exportOpenMC.py` | OpenMC XML export (alpha) |
+| `exportOpenMC.py` | OpenMC XML export (alpha), Munther Hindi's. Keep changes to a minimum: outright errors only |
+| `exportOpenMC_CAD.py`, `openmc/` | OpenMC export of any FreeCAD design (beta), independent of `exportOpenMC.py`. See `openmc/README.md`; tests in `tests/openmc_cad/run_all.sh` |
 | `GDMLObjects.py` | Proxy classes for all GDML solid types; `MaterialsList`, `GroupedMaterials`, `addMaterialsFromGroup`, `rebuildMaterialsList` |
 | `GDMLMaterials.py` | `getMaterialsList`, `newGetGroupedMaterials` — material lists for UI |
 | `GDMLCommands.py` | All FreeCAD GUI commands and dialogs (toolbar, menus) |

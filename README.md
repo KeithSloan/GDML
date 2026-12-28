@@ -326,6 +326,7 @@ When a feature is considered stable it moves out of this section.
 | [Shapes2GDML](#shapes2gdml) | **GDML → Analyse Shape → GDML** | GDML export to Geant4 untested |
 | [Scripting API](#scripting-api) | Python: `freecad.gdml.GDMLDesign` | New in 2.2.11; not yet tested by users or checked in Geant4 |
 | [OpenMC export](#openmc-export) | **File → Export → OpenMC (\*.xml)** | Alpha: basic geometry and materials |
+| [OpenMC export from CAD](#openmc-export-from-cad-beta) | **File → Export → OpenMC from CAD, beta (\*.xml)** | Beta: any FreeCAD design |
 
 ### Shapes2GDML
 
@@ -420,6 +421,16 @@ lines. Please include that output when reporting a problem.
 
 Select the **World Volume** in the tree, then **File → Export** and choose
 the file type **OpenMC (\*.xml)**.
+
+### OpenMC export from CAD (beta)
+
+A second, separate exporter, **OpenMC from CAD, beta (\*.xml)**, takes any
+FreeCAD design: Part, PartDesign, Assembly, Links, arrays, meshes and GDML
+volumes. It does not need a world volume, and also works without the GUI.
+Faces on planes, spheres, cylinders, cones, tori and other quadrics are exported
+exactly; freeform solids are faceted. See
+[how it works and its limits](freecad/gdml/openmc/README.md) and
+[how to test it](freecad/gdml/tests/openmc_cad/README.md).
 
 ---
 
