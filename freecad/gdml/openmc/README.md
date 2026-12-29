@@ -19,10 +19,29 @@ exportDocument("/path/design.FCStd", "/path/model.xml")
 The file is a complete model: materials, geometry, starter settings and three
 slice plots.
 
+### Running it in OpenMC
+
+OpenMC is separate from FreeCAD and is not needed for the export. With conda
+(Linux and macOS; on Windows use WSL):
+
 ```bash
-openmc -p model.xml      # draw the slices
-openmc model.xml         # run; needs nuclear data
+conda create -n openmc -c conda-forge openmc
+conda activate openmc
+openmc -p model.xml      # draw the slices; no nuclear data needed
 ```
+
+To run it you need nuclear data. Download an HDF5 library from
+[openmc.org](https://openmc.org) (ENDF/B-VIII.0, for example; they are large),
+unpack it and say where it is:
+
+```bash
+export OPENMC_CROSS_SECTIONS=/path/to/library/cross_sections.xml
+openmc model.xml
+```
+
+See OpenMC's guide on
+[data](https://docs.openmc.org/en/latest/usersguide/data.html). The library has
+to have every nuclide in your materials.
 
 The settings are only a placeholder (1 MeV neutrons, uniform source): set the
 source, tallies and temperatures for your problem. Thermal scattering data

@@ -429,7 +429,7 @@ FreeCAD design: Part, PartDesign, Assembly, Links, arrays, meshes and GDML
 volumes. It does not need a world volume, and also works without the GUI.
 Faces on planes, spheres, cylinders, cones, tori and other quadrics are exported
 exactly; freeform solids are faceted. See
-[how it works and its limits](freecad/gdml/openmc/README.md) and
+[how it works, how to install and run OpenMC, and the limits](freecad/gdml/openmc/README.md) and
 [how to test it](freecad/gdml/tests/openmc_cad/README.md).
 
 ---

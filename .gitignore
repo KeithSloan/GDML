@@ -9,3 +9,4 @@ rsync_to_goole-drive
 .Utils.save
 
 _to_delete/
+/freecad/gdml/tests/openmc_cad/openmc_cad_results/

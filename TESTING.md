@@ -50,6 +50,10 @@ particles each. So did 17 STEP files from CAD_Files_Git (`run_all.sh` takes
 STEP files too), but mps_dcdc_mtu1_mc_a with only 100 particles: parts of it
 overlap a faceted one, which makes OpenMC very slow.
 
+On macOS (MacBook Air, FreeCAD_26.3.app, 29 December 2026) the same 81 files
+passed the geometry check, with 2 wrong points in more than 300,000. The OpenMC
+stage was not run there.
+
 | STEP file | solids | exact | faceted | export, s |
 |---|---|---|---|---|
 | dm1-id-214 (bracket, bolts, nuts) | 7 | 7 | | 15 |
