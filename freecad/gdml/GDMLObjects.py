@@ -4475,6 +4475,9 @@ class GDMLGmshTessellated(GDMLsolid):
 
     def createGeometry(self, fp):
         GDMLsolid._log(f"createGeometry START {fp.Label} facets={len(self.facets)} vertex={len(self.vertex)}")
+        if fp.numFacets != len(self.facets) or fp.numVertex != len(self.vertex):
+            fp.numFacets = len(self.facets)   # meshed again
+            fp.numVertex = len(self.vertex)
         # Re-install VP if FreeCAD's recompute cycle replaced it.
         self._ensure_vp(fp)
 

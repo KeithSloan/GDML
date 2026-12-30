@@ -161,6 +161,32 @@ def getParent(obj):
             return None
 
 
+def gmshOriginal(obj):
+    """The object to mesh: for a Gmsh tessellation, the one it was made from.
+    None, with a message, if that has been deleted."""
+    if getattr(getattr(obj, "Proxy", None), "Type", "") != "GDMLGmshTessellated":
+        return obj
+    for original in obj.InList:
+        if getattr(original, "tessellated", None) == obj:
+            return original
+    text = (f"{obj.Label} cannot be meshed again: the object it was made "
+            f"from is no longer in the document.")
+    FreeCAD.Console.PrintError(text + "\n")
+    QtGui.QMessageBox.warning(None, "Gmsh", text)
+    return None
+
+
+def setGmshParms(tess, *parms):
+    """Keep what the tessellation was made with: (type, name, text, value).
+    It may lack some, if the other Gmsh command made it."""
+    for kind, name, text, value in parms:
+        if not hasattr(tess, name):
+            tess.addProperty(kind, name, "GmshParms", text)
+            if name == "meshType":
+                tess.meshType = ["Triangular", "Quadrangular"]
+        setattr(tess, name, value)
+
+
 def replaceInExport(obj):
     """Leave obj out of the GDML export: its tessellation replaces it."""
     if not hasattr(obj, "exportFlag"):
@@ -2465,6 +2491,10 @@ class AddTessellateWidget(QtGui.QWidget):
         if hasattr(self.tess, 'facets'):
             facets = str(self.tess.facets)
             meshCounts = True
+        if hasattr(self.tess, 'numFacets'):  # made by a Gmsh command
+            vertex = str(self.tess.numVertex)
+            facets = str(self.tess.numFacets)
+            meshCounts = True
         self.Vertex = oField("Vertex", 6, vertex)
         self.Facets = oField("Facets", 6, facets)
         meshInfo.addWidget(self.Vertex)
@@ -2479,21 +2509,22 @@ class AddTessellateWidget(QtGui.QWidget):
         else:
             mshType = 'Triangular'
         if hasattr(self.tess, "meshMaxLen"):
-            mshMaxLen = str(self.tess.meshMaxLen)
+            mshMaxLen = f"{self.tess.meshMaxLen.Value:g}"
         else:
             mshMaxLen = str(maxl)      # Set from Bounding Box
         if hasattr(self.tess, "meshCurveLen"):
-            mshCurveLen = str(self.tess.meshCurveLen)
+            mshCurveLen = f"{self.tess.meshCurveLen.Value:g}"
         else:
             mshCurveLen = _fcDefaultMeshLen
-        if hasattr(self.tess, "meshLenFromPoint"):
-            mshLenFromPoint = str(self.tess.meshFromPoint)
+        if hasattr(self.tess, "meshPointFromLen"):
+            mshLenFromPoint = f"{self.tess.meshPointFromLen.Value:g}"
         else:
             mshLenFromPoint = _fcDefaultMeshLen
         self.meshType = QtGui.QComboBox()
         # Gmsh's Parallelograms algorithm (9) is not offered: it can segfault,
         # which takes FreeCAD down with it.
         self.meshType.addItems(["Triangular", "Quadrangular"])
+        self.meshType.setCurrentText(mshType)
         self.maxLen = iField("Max Length", 5, mshMaxLen)
         self.curveLen = iField("Curve Length", 5, mshCurveLen)
         self.pointLen = iField("Length from Point", 5, mshLenFromPoint)
@@ -2564,6 +2595,10 @@ class AddMinTessellateWidget(QtGui.QWidget):
             meshCounts = True
         if hasattr(self.tess, 'facets'):
             facets = str(self.tess.facets)
+            meshCounts = True
+        if hasattr(self.tess, 'numFacets'):  # made by a Gmsh command
+            vertex = str(self.tess.numVertex)
+            facets = str(self.tess.numFacets)
             meshCounts = True
         self.Vertex = oField("Vertex", 6, vertex)
         self.Facets = oField("Facets", 6, facets)
@@ -2675,6 +2710,8 @@ class AddMinTessellateTask:
                 #print("Update parms : " + self.tess.Name)
                 print("Tessellated Name " + self.tess.Label)
                 print("Update parms : " + self.tess.Label)
+                if getattr(self.tess, "keepQuads", False):
+                    self.tess.keepQuads = False  # the quad command sets it
                 if hasattr(self.tess, "Proxy"):  # If GDML object has Proxy
                     #print(dir(self.tess.Proxy))
                     self.tess.Proxy.updateParams(vertex, facets, False)
@@ -2752,7 +2789,7 @@ class AddMinTessellateTask:
             print("get facets and vertex")
             self.facets = getFacets()
             self.vertex = getVertex()
-            if not hasattr(obj2Mesh, "tessellated"):
+            if getattr(obj2Mesh, "tessellated", None) is None:
                 #name = "GDMLTessellate_" + self.obj.Name
                 name = "GDMLTessellate_" + self.obj.Label
                 parent = None
@@ -2773,20 +2810,13 @@ class AddMinTessellateTask:
                     GDMLGmshTessellated( self.tess, self.obj,
                          getMeshLen(self.obj), self.vertex, self.facets,
                         "mm", getObjectMaterial(self.obj))
-                    self.tess.addProperty(
-                        "App::PropertyFloat","surfaceDev","GmshParms", \
-                        "Surface Deviation")
-                    self.tess.addProperty(
-                        "App::PropertyFloat","angularDev","GmshParms", \
-                        "Angular Deviation")
                     #setLengthQuantity(self.tess, self.obj.lunit)
                     #setLengthQuantity(self.tess, "mm")
                     # Make Mesh Info Visible
                     self.form.meshInfoGroup.setVisible(True)
-                    self.tess.surfaceDev = float(surfaceDev)
-                    self.tess.angularDev = float(angularDev)
                     # Indicate that Object has been Tessellated
-                    self.obj.addProperty("App::PropertyLinkGlobal","tessellated","Base")
+                    if not hasattr(self.obj, "tessellated"):
+                        self.obj.addProperty("App::PropertyLinkGlobal","tessellated","Base")
                     self.obj.tessellated = self.tess
                     # Suppress original from GDML export — tessellated version replaces it
                     replaceInExport(self.obj)
@@ -2794,13 +2824,13 @@ class AddMinTessellateTask:
             #    self.processMesh(self.vertex, self.facets)
             self.processMesh(self.vertex, self.facets)
             print(f"MinMsh Operation {self.operationType}")
-            if self.operationType == 3:
-                self.obj.surfaceDev = float(surfaceDev)
-                self.obj.angularDev = float(angularDev)
-            elif self.operationType == 2:
-                self.obj.tessellated.surfaceDev = float(surfaceDev)
-                self.obj.tessellated.angularDev = float(angularDev)
-            elif self.operationType == 1:
+            setGmshParms(
+                self.obj.tessellated,
+                ("App::PropertyFloat", "surfaceDev", "Surface Deviation",
+                 float(surfaceDev)),
+                ("App::PropertyFloat", "angularDev", "Angular Deviation",
+                 float(angularDev)))
+            if self.operationType == 1:
                 FreeCADGui.Selection.clearSelection()
                 FreeCADGui.Selection.addSelection(self.tess)
             
@@ -2859,6 +2889,8 @@ class AddTessellateTask:
                 self.tess = self.obj.tessellated
                 print("Tessellated Name " + self.tess.Name)
                 print("Update parms : " + self.tess.Name)
+                if getattr(self.tess, "keepQuads", False):
+                    self.tess.keepQuads = False  # the quad command sets it
                 if hasattr(self.tess, "Proxy"):  # If GDML object has Proxy
                     self.tess.Proxy.updateParams(vertex, facets, False)
                 else:
@@ -2939,7 +2971,7 @@ class AddTessellateTask:
             print("get facets and vertex")
             self.facets = getFacets()
             self.vertex = getVertex()
-            if not hasattr(obj2Mesh, "tessellated"):
+            if getattr(obj2Mesh, "tessellated", None) is None:
                 #name = "GDMLTessellate_" + self.obj.Name
                 name = "GDMLTessellate_" + self.obj.Label
                 parent = None
@@ -2960,44 +2992,27 @@ class AddTessellateTask:
                     GDMLGmshTessellated( self.tess, self.obj,
                          getMeshLen(self.obj), self.vertex, self.facets,
                         "mm", getObjectMaterial(self.obj))
-                    self.tess.addProperty(
-                        "App::PropertyEnumeration","meshType","GmshParms", \
-                            "Mesh Type")
-                    self.tess.meshType = ["Triangular", "Quadrangular"]
-                    self.tess.addProperty(
-                        "App::PropertyLength","meshMaxLen","GmshParms", \
-                        "Mesh Max Len")
-                    self.tess.addProperty(
-                        "App::PropertyLength","meshCurveLen","GmshParms", \
-                        "Curve Len")
-                    self.tess.addProperty(
-                        "App::PropertyLength","meshPointFromLen","GmshParms", \
-                        "Point From  Len")
                     # Make Mesh Info Visible
                     self.form.meshInfoGroup.setVisible(True)
-                    self.tess.meshType = mshType
-                    self.tess.meshMaxLen = float(mshML)
-                    self.tess.meshCurveLen = float(mshCL)
-                    self.tess.meshPointFromLen = float(mshPL)
                     # Indicate that Object has been Tessellated
-                    self.obj.addProperty("App::PropertyLinkGlobal","tessellated","Base")
+                    if not hasattr(self.obj, "tessellated"):
+                        self.obj.addProperty("App::PropertyLinkGlobal","tessellated","Base")
                     self.obj.tessellated = self.tess
                     # Suppress original from GDML export — tessellated version replaces it
                     replaceInExport(self.obj)
             print(f"Number of Facets {len(self.facets)}")
             self.processMesh(self.vertex, self.facets)
             print(f"Operation {self.operationType}")
-            if self.operationType == 3:
-                self.obj.meshType = mshType
-                self.obj.meshMaxLen = float(mshML)
-                self.obj.meshCurveLen = float(mshCL)
-                self.obj.meshPointFromLen = float(mshPL)
-            elif self.operationType == 2:
-                self.obj.tessellated.meshType = mshType
-                self.obj.tessellated.meshMaxLen = float(mshML)
-                self.obj.tessellated.meshCurveLen = float(mshCL)
-                self.obj.tessellated.meshPointFromLen = float(mshPL)
-            elif self.operationType == 1:
+            setGmshParms(
+                self.obj.tessellated,
+                ("App::PropertyEnumeration", "meshType", "Mesh Type", mshType),
+                ("App::PropertyLength", "meshMaxLen", "Mesh Max Len",
+                 float(mshML)),
+                ("App::PropertyLength", "meshCurveLen", "Curve Len",
+                 float(mshCL)),
+                ("App::PropertyLength", "meshPointFromLen", "Point From  Len",
+                 float(mshPL)))
+            if self.operationType == 1:
                 if FreeCAD.GuiUp and self.tess is not None:
                     FreeCADGui.Selection.clearSelection()
                     FreeCADGui.Selection.addSelection(self.tess)
@@ -3130,22 +3145,13 @@ class TessGmshMinFeature:
             # print(dir(obj))
             #print(obj.Name)
             print(obj.Label)
+            obj = gmshOriginal(obj)
+            if obj is None:
+                return
             if hasattr(obj, "Shape") and obj.TypeId != "App::Part":
                 if FreeCADGui.Control.activeDialog() is False:
                     print("Build panel for TO BE Gmeshed")
                     panel = AddMinTessellateTask(obj)
-                    if hasattr(obj, "Proxy"):
-                        if hasattr(obj.Proxy, "Type"):
-                            print(obj.Proxy.Type)
-                            if obj.Proxy.Type == "GDMLGmshTessellated":
-                                print("Update panel for EXISTING Gmsh Tessellate")
-                                panel.form.meshInfoLayout = QtGui.QHBoxLayout()
-                                panel.form.meshInfoLayout.addWidget(
-                                    oField("Vertex", 6, str(len(obj.Proxy.vertex)))
-                                )
-                                panel.form.meshInfoLayout.addWidget(
-                                    oField("Facets", 6, str(len(obj.Proxy.facets)))
-                                )
                     FreeCADGui.Control.showDialog(panel)
                 else:
                     print("Already an Active Task")
@@ -3195,25 +3201,13 @@ class TessellateGmshFeature:
             print("Action Gmsh Tessellate")
             # print(dir(obj))
             print(obj.Name)
+            obj = gmshOriginal(obj)
+            if obj is None:
+                return
             if hasattr(obj, "Shape") and obj.TypeId != "App::Part":
                 if FreeCADGui.Control.activeDialog() is False:
                     print("Build panel for TO BE Gmeshed")
                     panel = AddTessellateTask(obj)
-                    if hasattr(obj, "Proxy"):
-                        print(obj.Proxy.Type)
-                        if obj.Proxy.Type == "GDMLGmshTessellated":
-                            print("Build panel for EXISTING Gmsh Tessellate")
-                            panel.form.meshInfoLayout = QtGui.QHBoxLayout()
-                            panel.form.meshInfoLayout.addWidget(
-                                oField("Vertex", 6, str(len(obj.Proxy.Vertex)))
-                            )
-                            panel.form.meshInfoLayout.addWidget(
-                                oField("Facets", 6, str(len(obj.Proxy.Facets)))
-                            )
-                            panel.form.Vlayout.addLayout(
-                                panel.form.meshInfoLayout
-                            )
-                            panel.form.setLayout(panel.form.Vlayout)
                     FreeCADGui.Control.showDialog(panel)
                 else:
                     print("Already an Active Task")
@@ -4374,6 +4368,9 @@ class TessGmshMinQuadFeature:
     def Activated(self):
         print("Action Gmsh Min Quad Activated")
         for obj in FreeCADGui.Selection.getSelection():
+            obj = gmshOriginal(obj)
+            if obj is None:
+                return
             if hasattr(obj, "Shape") and obj.TypeId != "App::Part":
                 if FreeCADGui.Control.activeDialog() is False:
                     panel = AddMinTessellateQuadTask(obj)
