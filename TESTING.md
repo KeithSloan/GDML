@@ -397,7 +397,7 @@ Linux x86_64, FreeCAD 26.3.0 (conda-forge), Geant4 11.5.0 (conda-forge):
 |---|---|
 | Menu commands | 90 tests, all `OK`; no known bugs left |
 | A. fresh FreeCAD per file | 104 files: 102 `OK`, 2 `OK_WITH_WARNINGS`, as with 2.2.22; every export byte for byte the same |
-| Tetrahedra in Geant4 | a 30 x 20 x 10 mm block: 1310 tetrahedra, no overlaps, 6000 mm³, in the right place |
+| Tetrahedra in Geant4 | a 30 x 20 x 10 mm block: 1310 tetrahedra, no overlaps, 6000 mm³, in the right place; test files `Tetrahedra-block` (18) and `Tetrahedra-block_with_hole` (77): MATCH |
 
 ## TODO
 
