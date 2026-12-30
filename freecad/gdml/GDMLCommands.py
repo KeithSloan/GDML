@@ -161,6 +161,14 @@ def getParent(obj):
             return None
 
 
+def replaceInExport(obj):
+    """Leave obj out of the GDML export: its tessellation replaces it."""
+    if not hasattr(obj, "exportFlag"):
+        obj.addProperty("App::PropertyBool", "exportFlag", "Base",
+                        "Export to GDML")
+    obj.exportFlag = False
+
+
 def createPartVol(obj):
     from .importGDML import addSurfList
 
@@ -2781,10 +2789,7 @@ class AddMinTessellateTask:
                     self.obj.addProperty("App::PropertyLinkGlobal","tessellated","Base")
                     self.obj.tessellated = self.tess
                     # Suppress original from GDML export — tessellated version replaces it
-                    if not hasattr(self.obj, "exportFlag"):
-                        self.obj.addProperty("App::PropertyBool", "exportFlag",
-                                             "Base", "Export to GDML")
-                    self.obj.exportFlag = False
+                    replaceInExport(self.obj)
             #else:
             #    self.processMesh(self.vertex, self.facets)
             self.processMesh(self.vertex, self.facets)
@@ -2978,10 +2983,7 @@ class AddTessellateTask:
                     self.obj.addProperty("App::PropertyLinkGlobal","tessellated","Base")
                     self.obj.tessellated = self.tess
                     # Suppress original from GDML export — tessellated version replaces it
-                    if not hasattr(self.obj, "exportFlag"):
-                        self.obj.addProperty("App::PropertyBool", "exportFlag",
-                                             "Base", "Export to GDML")
-                    self.obj.exportFlag = False
+                    replaceInExport(self.obj)
             print(f"Number of Facets {len(self.facets)}")
             self.processMesh(self.vertex, self.facets)
             print(f"Operation {self.operationType}")
@@ -3049,6 +3051,7 @@ class TessellateFeature:
                 # and the object is invisible in the 3D view.
                 myTess.Proxy.createGeometry(myTess)
                 vol.Placement = placement
+                replaceInExport(obj)
                 FreeCAD.ActiveDocument.recompute()
                 if FreeCAD.GuiUp:
                     ViewProvider(myTess.ViewObject)
