@@ -1257,6 +1257,10 @@ class GDMLEllipsoid(GDMLsolid):
         else:
             zcut2 = 2 * cz
 
+        # Geant4 takes both cuts at 0 (GDML's default) as no cuts
+        if zcut1 == 0 and zcut2 == 0:
+            zcut1, zcut2 = -cz, cz
+
         GDMLShared.trace("zcut2 : " + str(zcut2))
         t1ellipsoid = sphere.transformGeometry(mat)
         if zcut2 > -cz and zcut2 < cz:  # Remove from upper z
