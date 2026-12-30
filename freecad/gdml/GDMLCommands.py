@@ -2269,56 +2269,48 @@ class AddDecimateTask:
     def isAllowedAlterDocument(self):
         return True
 
-    def actionReduction(self):
+    def decimate(self, *parms):
+        """Replace the facets: parms are those of Mesh.decimate()."""
+        import Mesh
         from .GmshUtils import TessellatedShape2Mesh
 
-        print("Action Decimate Reduction : " + self.obj.Name)
-        # print(dir(self))
         if hasattr(self.obj, "Mesh"):
-            mesh = self.obj.Mesh
+            mesh = Mesh.Mesh(self.obj.Mesh)
+            mesh.decimate(*parms)
+            self.obj.Mesh = mesh
         else:
             mesh = TessellatedShape2Mesh(self.obj)
-        try:
-            tolerance = float(self.form.tolerance.value.text())
-            reduction = float(self.form.reduction.value.text())
-            print("Tolerance : " + str(tolerance))
-            print("Reduction : " + str(reduction))
-            mesh.decimate(tolerance, reduction)
-
-        except Exception as e:
-            print(e)
-
-        # print(dir(self.obj))
-        self.obj.Proxy.updateParams(mesh.Topology[0], mesh.Topology[1], False)
-        # FreeCAD 1.1+: obj.recompute() triggers a full document recompute.
-        # Call createGeometry() directly then purgeTouched() to update the
-        # Shape without re-queuing the object.
-        if hasattr(self.obj, 'Proxy') and \
-                hasattr(self.obj.Proxy, 'createGeometry'):
+            mesh.decimate(*parms)
+            self.obj.Proxy.updateParams(
+                mesh.Topology[0], mesh.Topology[1], False)
+            # FreeCAD 1.1+: obj.recompute() triggers a full document recompute.
+            # Call createGeometry() directly then purgeTouched() to update the
+            # Shape without re-queuing the object.
             self.obj.Proxy.createGeometry(self.obj)
             self.obj.purgeTouched()
         self.obj.ViewObject.Visibility = True
         FreeCADGui.SendMsgToActiveView("ViewFit")
-        print("Update Gui")
         FreeCADGui.updateGui()
 
-    def actionToSize(self):
-        from .GmshUtils import TessellatedShape2Mesh
-
-        print("Action Decimate To Size : " + self.obj.Name)
-        #print(dir(self))
-        if hasattr(self.obj, "Mesh"):
-            mesh = self.obj.Mesh
-        else:
-            mesh = TessellatedShape2Mesh(self.obj)
-
+    def values(self, kind, *fields):
+        """The numbers in the fields, or None and a message."""
         try:
-            targetSize = int(self.form.targetSize.value.text())
-            print("Target Size : " + str(targetSize))
-            mesh.decimate(targetSize)
+            return [kind(f.value.text()) for f in fields]
+        except ValueError as e:
+            FreeCAD.Console.PrintError(f"Decimate: {e}\n")
+            return None
 
-        except:
-            print("Invalid Float Values")
+    def actionReduction(self):
+        print("Action Decimate Reduction : " + self.obj.Name)
+        parms = self.values(float, self.form.tolerance, self.form.reduction)
+        if parms:
+            self.decimate(*parms)
+
+    def actionToSize(self):
+        print("Action Decimate To Size : " + self.obj.Name)
+        parms = self.values(int, self.form.targetSize)
+        if parms:
+            self.decimate(*parms)
 
     def leaveEvent(self, event):
         print("Leave Event II")
@@ -2424,13 +2416,9 @@ class DecimateFeature:
         }
 
     def isDecimatable(self, obj):
-        if hasattr(obj, "Proxy"):
-            print(obj.Proxy.Type)
-            if (
-                obj.Proxy.Type == "GDMLGmshTessellated"
-                or obj.Proxy.Type == "GDMLTessellated"
-            ):
-                return True
+        if getattr(getattr(obj, "Proxy", None), "Type", None) in (
+                "GDMLGmshTessellated", "GDMLTessellated"):
+            return True
         if hasattr(obj, "Mesh"):
             return True
         return False
