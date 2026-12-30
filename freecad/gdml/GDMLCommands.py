@@ -3092,33 +3092,23 @@ class TessellateFeature:
         }
 
 
-class GmshGroup:
-    """Group of Gmsh Commands"""
+class GmshMinDisabled:
+    """Gmsh Min and Gmsh Min Quad are shown greyed out. They make fewer
+    facets, but Geant4 is slower with quads, not faster, and gets the volume
+    wrong if they are not flat: see benchmark/BENCHMARK.md.  The code stays
+    for reference and for the command tests."""
 
-    def GetCommands(self):
-        """Tuple of Commands"""
-        return ("TessellateGmshCommand", "TessGmshMinCommand")
-
-    def GetResources(self):
-        """Set icon, menu and tooltip."""
-
-        return {
-            "Pixmap": "GDML_Gmsh_Group",
-            "MenuText": QtCore.QT_TRANSLATE_NOOP("Gmsh Group", "Gmsh Group"),
-            "ToolTip": QtCore.QT_TRANSLATE_NOOP(
-                "Gmsh Group", " Group of Gmsh Commands"
-            ),
-        }
+    TOOLTIP = QtCore.QT_TRANSLATE_NOOP(
+        "GDML_TessGroup",
+        "Disabled: Geant4 is slower with quads than with triangles. "
+        "Use Tessellate or Gmsh & Tessellate"
+    )
 
     def IsActive(self):
-        """Return True when this command should be available."""
-        if FreeCAD.ActiveDocument is None:
-            return False
-        else:
-            return True
+        return False
 
 
-class TessGmshMinFeature:
+class TessGmshMinFeature(GmshMinDisabled):
     def Activated(self):
 
         from .GmshUtils import (
@@ -3157,21 +3147,13 @@ class TessGmshMinFeature:
                     print("Already an Active Task")
             return
 
-    def IsActive(self):
-        if FreeCAD.ActiveDocument is None:
-            return False
-        else:
-            return True
-
     def GetResources(self):
         return {
             "Pixmap": "GDML_Tess_Gmsh_Min",
             "MenuText": QtCore.QT_TRANSLATE_NOOP(
                 "GDML_TessGroup", "Gmsh Min & Tessellate"
             ),
-            "Tessellate_Gmsh": QtCore.QT_TRANSLATE_NOOP(
-                "GDML_TessGroup", "Mesh & Tessellate Selected Planar Object"
-            ),
+            "ToolTip": self.TOOLTIP,
         }
 
 
@@ -4337,7 +4319,7 @@ class AddMinTessellateQuadTask(AddMinTessellateTask):
     All quads produced by Gmsh are kept as-is (no flatness check / tri
     fallback).  The Coin3D display reads proxy.vertex/facets directly, so
     non-planar quads display correctly.  GDML export likewise reads
-    vertex/facets directly, emitting genuine <quadrangular> elements.
+    vertex/facets directly, and writes each quad as two triangles.
     """
 
     def actionMesh(self):
@@ -4356,12 +4338,12 @@ class AddMinTessellateQuadTask(AddMinTessellateTask):
             print(f"[GDML] keepQuads=True set on {tess.Label}")
 
 
-class TessGmshMinQuadFeature:
+class TessGmshMinQuadFeature(GmshMinDisabled):
     """Gmsh Min Tessellate — keep all quads (no non-planar split to triangles).
 
     Produces the same STL → recombine mesh as Gmsh Min, but skips the BRep
-    flatness check entirely.  All quads are exported to GDML as
-    <quadrangular> elements; triangles as <triangular>.  Coin3D display uses
+    flatness check entirely.  On export each quad becomes two triangles.
+    Coin3D display uses
     proxy.vertex/facets directly, so non-planar quads display correctly.
     """
 
@@ -4379,24 +4361,17 @@ class TessGmshMinQuadFeature:
                     print("Already an Active Task")
             return
 
-    def IsActive(self):
-        return FreeCAD.ActiveDocument is not None
-
     def GetResources(self):
         return {
             "Pixmap": "GDML_Tess_Gmsh_Min",   # reuse existing icon
             "MenuText": QtCore.QT_TRANSLATE_NOOP(
                 "GDML_TessGroup", "Gmsh Min Quad & Tessellate"
             ),
-            "ToolTip": QtCore.QT_TRANSLATE_NOOP(
-                "GDML_TessGroup",
-                "Mesh with Gmsh Min and tessellate keeping all quads as quads"
-            ),
+            "ToolTip": self.TOOLTIP,
         }
 
 
 FreeCADGui.addCommand("TessellateCommand", TessellateFeature())
-FreeCADGui.addCommand("GmshGroupCommand", GmshGroup())
 FreeCADGui.addCommand("TessellateGmshCommand", TessellateGmshFeature())
 FreeCADGui.addCommand("TessGmshMinCommand", TessGmshMinFeature())
 FreeCADGui.addCommand("TessGmshMinQuadCommand", TessGmshMinQuadFeature())
