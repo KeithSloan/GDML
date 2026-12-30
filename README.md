@@ -194,7 +194,7 @@ The tests and the reasons are in [benchmark/BENCHMARK.md](benchmark/BENCHMARK.md
 ### GDML Tetrahedron
 ![GDML Tetrahedron icon](freecad/gdml/Resources/icons/GDML_Tetrahedron.svg)
 
-Creates a tetrahedral mesh of a shape using Gmsh and exports it as a GDML Assembly of GDML Tetra elements.
+Creates a tetrahedral mesh of a shape using Gmsh and exports it as a GDML Assembly of GDML Tetra elements, in place of the original shape. Documents with a tetrahedral mesh have to be exported again with 2.2.23 or later: Geant4 could not read the GDML files written before.
 
 ---
 

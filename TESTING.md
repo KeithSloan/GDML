@@ -379,6 +379,26 @@ Linux x86_64, FreeCAD 26.3.0 (conda-forge):
 
 Run B (all files in one session) was not repeated for this release.
 
+## GDML 2.2.23 — the last known bugs of the menu commands, December 2026
+
+| Command | Now |
+|---|---|
+| Set Skin Surface | works on a volume without the property, and for a surface newer than the volume |
+| Set Border Surface | the volumes are compared where they are in the world; says what to select |
+| Decimate | Decimate To Size does something; works on a mesh |
+| Tess2Mesh | works on facets with four corners and on Gmsh tessellations |
+| Tetrahedron | the GDML file can be read by Geant4; the tetrahedra are saved with the document |
+| Add Compound | finds the solids, each in its place, with the density of its material |
+| Mesh 2 Tess Group | no empty Recombine entry |
+
+Linux x86_64, FreeCAD 26.3.0 (conda-forge), Geant4 11.5.0 (conda-forge):
+
+| run | result |
+|---|---|
+| Menu commands | 90 tests, all `OK`; no known bugs left |
+| A. fresh FreeCAD per file | 104 files: 102 `OK`, 2 `OK_WITH_WARNINGS`, as with 2.2.22; every export byte for byte the same |
+| Tetrahedra in Geant4 | a 30 x 20 x 10 mm block: 1310 tetrahedra, no overlaps, 6000 mm³, in the right place |
+
 ## TODO
 
 - [x] **FreeCAD 1.1.4**: full run, Geant4 comparison, compare with 1.1.3.
@@ -389,7 +409,7 @@ Run B (all files in one session) was not repeated for this release.
 - [x] Enlarge the world boxes of `PathArray` and `array-of-array-of-solid`.
 - [x] **GDML 2.2.22** on FreeCAD 26.3: full run, rebuilt run, Geant4
       comparison, menu commands.
-- [ ] The 10 known bugs in the menu commands.
+- [x] The 10 known bugs in the menu commands (2.2.23).
 - [ ] Export log on Windows (written to be portable; not yet run there).
 - [x] Resolve the open items of the 1.1.3 round; refresh the committed
       baselines once the exports are confirmed against Geant4 (done on
