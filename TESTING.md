@@ -14,6 +14,7 @@ branch of the test repo:
 | 1.1.4 | [`test_FC_1.1.4`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_1.1.4) | [FreeCAD 1.1.4](#freecad-114--october-2026) |
 | 1.1.4, GDML 2.2.13 | [`test_GDML_2.2.13`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_GDML_2.2.13) | [GDML 2.2.13](#gdml-2213-on-freecad-114--november-2026) |
 | 26.3, GDML 2.2.18 | [`test_FC_26.3`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_26.3) | [GDML 2.2.18 on FreeCAD 26.3](#gdml-2218-on-freecad-263--december-2026) |
+| 26.3, GDML 2.2.22 | [`test_FC_26.3`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/tree/test_FC_26.3) | [GDML 2.2.22](#gdml-2222--menu-commands-and-tessellation-30-december-2026) |
 
 ## What is tested
 
@@ -340,6 +341,44 @@ points in another order, rounded differently (1e-16 mm), and the flat ends cut
 into other triangles. It now compares the meshes' corners, facet count and
 volume, and everything else exactly.
 
+## GDML 2.2.22 — menu commands and tessellation, 30 December 2026
+
+The commands of the GDML menu, from Set Material down, have tests of their own
+(`autotest/run_commands.sh` in the test collection, after
+[issue 185](https://github.com/KeithSloan/GDML/issues/185)). They found 23
+failing tests in 2.2.21; 13 of them pass in this release:
+
+| Problem | Now |
+|---|---|
+| Ellipsoid with both cuts at 0: half of it in FreeCAD, all of it in Geant4 | whole in both; five test files `Ellipsoid-cuts_*` |
+| Tessellate: moved the original, misplaced the copy of a turned object | both stay in place |
+| Tessellate, Mesh 2 Tess: the original was exported as well (`exportFlag` was ignored for the first solid of a volume) | only the tessellation is exported |
+| Gmsh commands: the material was lost; Quadrangular stopped half way; a tessellated object could not be meshed again | fixed |
+| Quads made by Gmsh: a turned or curved object could have the wrong volume in Geant4 | exported as two triangles each |
+| Gmsh Min, Gmsh Min Quad: slower in Geant4, not faster | disabled, see [benchmark/BENCHMARK.md](benchmark/BENCHMARK.md) |
+
+GDMLTrap and GDMLArb8 are exported once
+([issue 186](https://github.com/KeithSloan/GDML/issues/186)).
+
+macOS (Apple silicon), FreeCAD 26.3.0, Geant4 11.4.3, commit `bbf409eb`; the
+release only adds version numbers and documentation to it:
+
+| run | result |
+|---|---|
+| A. fresh FreeCAD per file (`gdml-2.2.22`) | 104 files: 102 `OK`, 2 `OK_WITH_WARNINGS` (`COG_Expanded_simple_array`, `PathArray2`, both expected); nothing differs from the baselines |
+| Geant4 on run A | 86/86 load; 84 MATCH, 1 EMPTY (`EmptyWorld`), 1 DIFF (`Sweep`, 1.06 % less volume, as before) |
+| A with every shape rebuilt (`gdml-2.2.22-rebuild`, `AT_REBUILD=1`) | the same statuses, in Geant4 too; the exports are the same to 1e-12 mm, four of them with their corners in another order |
+| Menu commands | 84 tests: no `FAIL`, 10 known bugs (`autotest/commands/known_bugs.py`) |
+
+Linux x86_64, FreeCAD 26.3.0 (conda-forge):
+
+| run | result |
+|---|---|
+| C. `freecadcmd` | 86/86 the same as the GUI export |
+| `tests/export_rerun` | passes |
+
+Run B (all files in one session) was not repeated for this release.
+
 ## TODO
 
 - [x] **FreeCAD 1.1.4**: full run, Geant4 comparison, compare with 1.1.3.
@@ -348,6 +387,9 @@ volume, and everything else exactly.
 - [x] **FreeCAD 26.3** with GDML 2.2.18: full run, Geant4 comparison,
       second-export and headless runs.
 - [x] Enlarge the world boxes of `PathArray` and `array-of-array-of-solid`.
+- [x] **GDML 2.2.22** on FreeCAD 26.3: full run, rebuilt run, Geant4
+      comparison, menu commands.
+- [ ] The 10 known bugs in the menu commands.
 - [ ] Export log on Windows (written to be portable; not yet run there).
 - [x] Resolve the open items of the 1.1.3 round; refresh the committed
       baselines once the exports are confirmed against Geant4 (done on
