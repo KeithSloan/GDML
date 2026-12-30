@@ -4624,38 +4624,6 @@ class GDMLArb8Exporter(GDMLSolidExporter):
         super().__init__(obj, 'arb8', ['v1x', 'v1y', 'v2x', 'v2y', 'v3x', 'v3y', 'v4x', 'v4y',
                                        'v5x', 'v5y', 'v6x', 'v6y', 'v7x', 'v7y', 'v8x', 'v8y', 'dz', 'lunit'])
 
-    def export(self):
-        if self.exported():
-            return
-        super().export()
-
-        ET.SubElement(
-            solids,
-            "arb8",
-            {
-                "name": self.name(),
-                "v1x": str(self.obj.v1x),
-                "v1y": str(self.obj.v1y),
-                "v2x": str(self.obj.v2x),
-                "v2y": str(self.obj.v2y),
-                "v3x": str(self.obj.v3x),
-                "v3y": str(self.obj.v3y),
-                "v4x": str(self.obj.v4x),
-                "v4y": str(self.obj.v4y),
-                "v5x": str(self.obj.v5x),
-                "v5y": str(self.obj.v5y),
-                "v6x": str(self.obj.v6x),
-                "v6y": str(self.obj.v6y),
-                "v7x": str(self.obj.v7x),
-                "v7y": str(self.obj.v7y),
-                "v8x": str(self.obj.v8x),
-                "v8y": str(self.obj.v8y),
-                "dz": str(self.obj.dz),
-                "lunit": self.obj.lunit,
-            },
-        )
-        self._exportScaled()
-
 
 class GDMLBoxExporter(GDMLSolidExporter):
     def __init__(self, obj):
@@ -5141,34 +5109,22 @@ class GDMLTorusExporter(GDMLSolidExporter):
 
 class GDMLTrapExporter(GDMLSolidExporter):
     def __init__(self, obj):
-        super().__init__(obj, 'trap', ['z', 'theta', 'phi',
-                                       'x1', 'x2', 'x3', 'x4', 'y1', 'y2'])
+        # no property list: the element is written in export(), once
+        super().__init__(obj, 'trap')
 
     def export(self):
         if self.exported():
             return
         super().export()
 
-        ET.SubElement(
-            solids,
-            "trap",
-            {
-                "name": self.name(),
-                "z": str(self.obj.z),
-                "theta": str(self.obj.theta),
-                "phi": str(self.obj.phi),
-                "x1": str(self.obj.x1),
-                "x2": str(self.obj.x2),
-                "x3": str(self.obj.x3),
-                "x4": str(self.obj.x4),
-                "y1": str(self.obj.y1),
-                "y2": str(self.obj.y2),
-                "alpha1": str(self.obj.alpha),
-                "alpha2": str(self.obj.alpha),
-                "aunit": self.obj.aunit,
-                "lunit": self.obj.lunit,
-            },
-        )
+        # GDMLTrap has one alpha, for both faces
+        attrib = {"name": self.name()}
+        for name in ['z', 'theta', 'phi', 'x1', 'x2', 'x3', 'x4', 'y1', 'y2',
+                     'alpha1', 'alpha2', 'aunit', 'lunit']:
+            prop = 'alpha' if name.startswith('alpha') else name
+            attrib[name] = str(GDMLShared.getPropertyExpression(self.obj, prop))
+
+        ET.SubElement(solids, "trap", attrib)
         self._exportScaled()
 
 
