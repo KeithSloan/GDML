@@ -3477,6 +3477,8 @@ class Tess2MeshFeature:
                             )
                         if obj.Proxy.Type == "GDMLSampledTessellated":
                             mshObj.Mesh = obj.Proxy.toMesh(obj)
+                        elif obj.Proxy.Type == "GDMLGmshTessellated":
+                            mshObj.Mesh = TessellatedShape2Mesh(obj)
                         else:
                             mshObj.Mesh = MeshPart.meshFromShape(obj.Shape)
 

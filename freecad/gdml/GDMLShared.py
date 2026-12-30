@@ -458,6 +458,20 @@ def processRotation(doc):
 
 import re
 
+
+def splitQuad(p):
+    """The two triangles of a quad with corners p[0..3], as indexes into p.
+    Of the two ways to cut it, the one with the larger smallest triangle:
+    the other may fold over (concave) or give a sliver."""
+    normal = (p[2] - p[0]).cross(p[3] - p[1])
+    ways = (((0, 1, 2), (0, 2, 3)), ((0, 1, 3), (1, 2, 3)))
+
+    def smallest(way):
+        return min((p[b] - p[a]).cross(p[c] - p[a]).dot(normal)
+                   for a, b, c in way)
+
+    return max(ways, key=smallest)
+
 class SheetHandler:
     replacements: dict[str, str] = {}
     originals: dict[str, str] = {}

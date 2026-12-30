@@ -5087,38 +5087,16 @@ class GDMLSampledTessellated(GDMLsolid):
         return solid
 
     def toMesh(self, obj):
-        import Mesh
+        from .GmshUtils import facets2Mesh
 
-        mesh = Mesh.Mesh()
-        # Viewing outside of face vertex must be counter clockwise
-        # if flag == True  - facets is Mesh.Facets
-        # if flag == False - factes is Faces i.e. from import GDMLTessellated
-        # mul = GDMLShared.getMult(fp)
         mul = GDMLShared.getMult(self)
-        print(f"mul {mul}")
-        verts = obj.vertsList
-        indexList = obj.indexList
+        verts = [mul * v for v in obj.vertsList]
+        facets = []
         i = 0
         for nVerts in obj.vertsPerFacet:
-            # print(f'Normal at : {n} dot {dot} {clockWise}')
-            i0 = indexList[i]
-            i1 = indexList[i + 1]
-            i2 = indexList[i + 2]
-            if nVerts == 3:
-                mesh.addFacet(
-                    mul * verts[i0], mul * verts[i1], mul * verts[i2]
-                )
-            elif nVerts == 4:
-                i3 = indexList[i + 3]
-                mesh.addFacet(
-                    mul * verts[i0],
-                    mul * verts[i1],
-                    mul * verts[i2],
-                    mul * verts[i3],
-                )
+            facets.append(obj.indexList[i:i + nVerts])
             i += nVerts
-
-        return mesh
+        return facets2Mesh(verts, facets)
 
     def cloud(self, vertex, facets, flag):
         print("Cloud called")

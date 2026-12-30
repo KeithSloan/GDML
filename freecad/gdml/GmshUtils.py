@@ -662,21 +662,29 @@ def addFacet(msh, v0, v1, v2):
     msh.addFacet(vertex2Vector(v0), vertex2Vector(v1), vertex2Vector(v2))
 
 
-def TessellatedShape2Mesh(obj):
+def facets2Mesh(vertex, facets):
+    """A FreeCAD mesh of facets with 3 or 4 corners (vertex numbers)."""
     import Mesh
+    from .GDMLShared import splitQuad
 
-    msh = Mesh.Mesh()
-    # v = obj.Shape.Vertexes
-    # print(dir(obj.Shape.Faces))
+    triangles = []
+    for f in facets:
+        p = [FreeCAD.Vector(vertex[int(i)]) for i in f]
+        for t in splitQuad(p) if len(p) == 4 else ((0, 1, 2),):
+            triangles += [p[i] for i in t]
+    return Mesh.Mesh(triangles)
+
+
+def TessellatedShape2Mesh(obj):
+    """A FreeCAD mesh of a GDMLTessellated or GDMLGmshTessellated solid."""
+    if getattr(obj.Proxy, "Type", None) == "GDMLGmshTessellated":
+        return facets2Mesh(obj.Proxy.vertex, obj.Proxy.facets)  # no Shape
+    points, facets = [], []
     for f in obj.Shape.Faces:
-        # print('Deal with Triangular Faces')
-        # addFacet(msh,v[f.Vertexes[0]], v[f.Vertexes[1]],  v[f.Vertexes[2]])
-        addFacet(msh, f.Vertexes[0], f.Vertexes[1], f.Vertexes[2])
-        if len(f.Edges) == 4:
-            # print('Deal with Quad Faces')
-            # addFacet(msh,v[f.Vertexes[0]], v[f.vertexes[2]],  v[f.vertexes[3]])
-            addFacet(msh, f.Vertexes[0], f.vertexes[2], f.vertexes[3])
-    return msh
+        corners = [v.Point for v in f.OuterWire.OrderedVertexes]
+        facets.append(range(len(points), len(points) + len(corners)))
+        points += corners
+    return facets2Mesh(points, facets)
 
 
 def Tessellated2Mesh(obj):
