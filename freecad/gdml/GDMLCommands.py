@@ -3383,7 +3383,8 @@ class Mesh2TessGroup:
 
     def GetCommands(self):
         """Tuple of Commands"""
-        return ("Mesh2TessCommand", "RecombineCommand")
+        # "RecombineCommand" is commented out: it gave an empty entry
+        return ("Mesh2TessCommand",)
 
     def GetResources(self):
         """Set icon, menu and tooltip."""
