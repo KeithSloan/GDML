@@ -5391,6 +5391,13 @@ class GDMLTetrahedron(GDMLsolid):
                 self.Tetra.append([c / mul for c in corners])
         return self.Tetra
 
+    def setTetra(self, fp, tetra):
+        """Other tetrahedra in place of these; corners in mm."""
+        self.Tetra = tetra
+        fp.tetra = len(tetra)
+        fp.lunit = "mm"
+        self.createGeometry(fp)
+
     def makeTetra(self, pt1, pt2, pt3, pt4):
         face1 = Part.Face(Part.makePolygon([pt1, pt2, pt3, pt1]))
         face2 = Part.Face(Part.makePolygon([pt1, pt2, pt4, pt1]))

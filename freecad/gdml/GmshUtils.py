@@ -502,6 +502,53 @@ def meshObj(obj, dim, meshParms=False, tessObj=None):
         return meshObjMesh(obj, dim)
 
 
+TETRA_SEGMENTS = 12         # default number of elements round a full circle
+
+
+def tetraMeshSize(obj):
+    """Default element size for the tetrahedra of obj, in mm: a quarter of
+    its longest side, which gives some hundreds for a plain solid.  Each is a
+    volume in Geant4, so there should not be thousands."""
+    return float(f"{maxCord(obj.Shape.BoundBox) / 4:.3g}")
+
+
+def meshTetrahedra(obj, size, segments=TETRA_SEGMENTS):
+    """Cut the shape of obj into tetrahedra: lists of four corners, or None.
+    size is the largest element size in mm, segments the least number of
+    elements round a full circle.  Call initialize() first."""
+    import tempfile
+
+    gmsh.clear()
+    options = {
+        "Mesh.MeshSizeMin": 0,
+        "Mesh.MeshSizeMax": size,
+        "Mesh.MeshSizeFromPoints": 1,
+        "Mesh.MeshSizeFromCurvature": segments,
+        # Keep the small elements round a hole near the hole: with 1, the
+        # default, a plate with 15 holes gets 60000 tetrahedra, not 4000
+        "Mesh.MeshSizeExtendFromBoundary": 0,
+    }
+    before = {name: gmsh.option.getNumber(name) for name in options}
+    folder = tempfile.mkdtemp()
+    path = os.path.join(folder, "shape.brep")
+    try:
+        for name, value in options.items():
+            gmsh.option.setNumber(name, value)
+        obj.Shape.exportBrep(path)
+        gmsh.open(path)
+        # without it Gmsh never goes above a tenth of the whole
+        gmsh.model.mesh.setSize(gmsh.model.getEntities(0), size)
+        gmsh.model.mesh.generate(3)
+        gmsh.model.mesh.renumberNodes()
+        return getTetrahedrons()
+    finally:
+        for name, value in before.items():
+            gmsh.option.setNumber(name, value)
+        if os.path.exists(path):
+            os.remove(path)
+        os.rmdir(folder)
+
+
 def meshObject(obj, dim, algol, lm, lc, lp):
     # Create gmsh from shape or mesh
     # Clear any previous models
@@ -643,7 +690,7 @@ def getTetrahedrons():
         return TetList
     else:
         FreeCAD.Console.PrintWarning(
-            "Unable to create quad faces for this shape"
+            "Gmsh made no tetrahedra: the shape has to be a solid\n"
         )
         return None
 

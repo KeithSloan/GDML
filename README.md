@@ -194,7 +194,19 @@ The tests and the reasons are in [benchmark/BENCHMARK.md](benchmark/BENCHMARK.md
 ### GDML Tetrahedron
 ![GDML Tetrahedron icon](freecad/gdml/Resources/icons/GDML_Tetrahedron.svg)
 
-Creates a tetrahedral mesh of a shape using Gmsh and exports it as a GDML Assembly of GDML Tetra elements, in place of the original shape. Documents with a tetrahedral mesh have to be exported again with 2.2.23 or later: Geant4 could not read the GDML files written before.
+Creates a tetrahedral mesh of a shape using Gmsh and exports it as a GDML Assembly of GDML Tetra elements, in place of the original shape. A panel sets the size of the mesh:
+
+- **Element size** — the largest element. The default is a quarter of the longest side of the shape, which gives some hundreds of tetrahedra for a plain solid.
+- **Segments per circle** — how closely curved faces are followed; 12 by default. This decides the number for a shape with many holes: a plate with 15 holes gets about 4000.
+
+**Mesh** can be pressed again with other values: the tetrahedra are replaced. The panel shows how many there are and how far their volume is from the original. Keep the number low, as each tetrahedron is a volume in Geant4; above 5000 the command asks first.
+
+Documents with a tetrahedral mesh have to be exported again with 2.2.23 or later: Geant4 could not read the GDML files written before.
+
+### Mesh Size
+![Mesh Size icon](freecad/gdml/Resources/icons/GDML_MeshSize.svg)
+
+Reports, for each selected mesh, the number of elements and points, the shortest, mean and longest edge, the volume, and how far that is from the solid it was made from. It takes GDML tessellated solids, tetrahedra and FreeCAD meshes; select a volume for all the meshes in it, or nothing for all in the document. The figures are written to the Report View too. From Python: `freecad.gdml.GDMLMeshSize.meshReport(objects)`.
 
 ---
 

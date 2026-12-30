@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="64px" height="64px" viewBox="0 0 64 64" version="1.1">
+  <title>GDML_MeshSize</title>
+  <path d="M32 5 L58 43 L6 43 Z" fill="#729fcf" stroke="#0b1521" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M19 24 L45 24 L32 43 Z" fill="#3465a4" stroke="#0b1521" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M6 56 H58 M6 50 V62 M58 50 V62 M19 53 V59 M32 51 V61 M45 53 V59" fill="none" stroke="#a40000" stroke-width="3" stroke-linecap="round"/>
+</svg>

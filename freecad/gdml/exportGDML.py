@@ -3212,7 +3212,9 @@ def buildDocTree(worldObj=None):
             leftOut[obj] = False     # breaks cycles
             if not checkExportFlag(obj):
                 leftOut[obj] = True
-                if hasattr(obj, "tessellated") and obj.tessellated is None:
+                links = [getattr(obj, name) for name in
+                         ("tessellated", "tetrahedra") if hasattr(obj, name)]
+                if links and not any(links):
                     GDMLLog.warning(
                         f"{obj.Label} not exported: its exportFlag is off, "
                         f"and the tessellation that replaced it is gone")
