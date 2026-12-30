@@ -3528,8 +3528,9 @@ class TetrahedronFeature:
                             "Part::FeaturePython", name
                         )
                     GDMLTetrahedron(
-                        myTet, tetraheds, "mm", getSelectedMaterial()
+                        myTet, tetraheds, "mm", getObjectMaterial(obj)
                     )
+                    replaceInExport(obj)
                     if FreeCAD.GuiUp:
                         obj.ViewObject.Visibility = False
                         ViewProvider(myTet.ViewObject)

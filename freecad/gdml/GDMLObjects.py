@@ -5363,6 +5363,34 @@ class GDMLTetrahedron(GDMLsolid):
 
     # def execute(self, fp): in GDMLsolid
 
+    # The tetrahedra are Python lists, which FreeCAD does not save
+    def __getstate__(self):
+        state = {"type": self.Type}
+        if hasattr(self, "Tetra"):
+            state["tetra"] = [[[p.x, p.y, p.z] for p in t] for t in self.Tetra]
+        return state
+
+    def __setstate__(self, state):
+        super().__setstate__(state)
+        if state and "tetra" in state:
+            self.Tetra = [[FreeCAD.Vector(*p) for p in t]
+                          for t in state["tetra"]]
+
+    def getTetra(self, fp):
+        """The four corners of each tetrahedron.  A document saved before
+        2.2.23 has them only in the shape."""
+        if not hasattr(self, "Tetra"):
+            mul = GDMLShared.getMult(fp)
+            self.Tetra = []
+            for shell in fp.Shape.Shells:
+                corners = []         # each is there once for every face
+                for v in shell.Vertexes:
+                    if all(v.Point.distanceToPoint(c) > 1e-7
+                           for c in corners):
+                        corners.append(v.Point)
+                self.Tetra.append([c / mul for c in corners])
+        return self.Tetra
+
     def makeTetra(self, pt1, pt2, pt3, pt4):
         face1 = Part.Face(Part.makePolygon([pt1, pt2, pt3, pt1]))
         face2 = Part.Face(Part.makePolygon([pt1, pt2, pt4, pt1]))
@@ -5373,9 +5401,8 @@ class GDMLTetrahedron(GDMLsolid):
     def createGeometry(self, fp):
         print("Tetrahedron")
         mul = GDMLShared.getMult(fp)
-        print(len(self.Tetra))
         tetraShells = []
-        for t in self.Tetra:
+        for t in self.getTetra(fp):
             pt1 = mul * t[0]
             pt2 = mul * t[1]
             pt3 = mul * t[2]

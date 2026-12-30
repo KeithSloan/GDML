@@ -2310,6 +2310,8 @@ def buildAssemblyTree(worldVol):
                 processAssembly(vol, imprNum)
             elif vol.TypeId == "App::Link":
                 processLink(vol, imprNum)
+            elif isTetrahedra(topObj(vol)):
+                processAssembly(vol, imprNum)
             else:
                 print(
                     f"{vol.Label} is neither a link, nor an assembly nor a container"
@@ -2604,12 +2606,16 @@ def processVolume(vol, xmlParent, psPlacement):
         solidExporter = SolidExporter.getExporter(topObject)
         if solidExporter is None:
             return
-        solidExporter.export()
-        print(f"Process Volume - solids count {len(list(solids))}")
-        # 1- adds a <volume element to <structure with name volName
-        xmlVol = createXMLvolume(volName)
-        # 2- add material info to the generated <volume pointed to by xmlVol
-        addVolRef(xmlVol, volName, topObject, solidExporter.name())
+        if isTetrahedra(topObject):
+            tetraVolumes = solidExporter.exportVolumes()
+            xmlVol = solidExporter.exportAssembly(volName)
+        else:
+            solidExporter.export()
+            print(f"Process Volume - solids count {len(list(solids))}")
+            # 1- adds a <volume element to <structure with name volName
+            xmlVol = createXMLvolume(volName)
+            # 2- add material info to the generated <volume pointed to by xmlVol
+            addVolRef(xmlVol, volName, topObject, solidExporter.name())
         # 3- add a <physvol. A <physvol, can go under the <worlVol, or under
         #    a <assembly
         # first we need to convolve the solids placement, with the vols placement
@@ -2623,20 +2629,27 @@ def processVolume(vol, xmlParent, psPlacement):
     structure.append(xmlVol)
     physVolStack.append(PhysVolPlacement(volName, partPlacement))
 
+    # what belongs to a volume goes to each tetrahedron: an assembly has none
+    volumes = tetraVolumes if isTetrahedra(topObject) else [xmlVol]
     if hasattr(vol, "SensDet"):
         # SensDet could be enumeration of text value None
         if vol.SensDet != "None":
             print("Volume : " + volName)
             print("SensDet : " + vol.SensDet)
-            ET.SubElement(
-                xmlVol,
-                "auxiliary",
-                {"auxtype": "SensDet", "auxvalue": vol.SensDet},
-            )
+            for v in volumes:
+                ET.SubElement(
+                    v,
+                    "auxiliary",
+                    {"auxtype": "SensDet", "auxvalue": vol.SensDet},
+                )
     if hasattr(vol, "SkinSurface"):
         print(f"SkinSurf Property : {vol.SkinSurface}")
         # SkinSurfface could be enumeration of text value None
-        if vol.SkinSurface != "None":
+        if vol.SkinSurface != "None" and isTetrahedra(topObject):
+            GDMLLog.warning(
+                f"{vol.Label}: skin surface {vol.SkinSurface} left out, it "
+                f"would be on every tetrahedron inside the solid too")
+        elif vol.SkinSurface != "None":
             print("Need to export : skinsurface")
             ss = ET.Element(
                 "skinsurface",
@@ -3254,6 +3267,7 @@ def _beginExport(first):
     NameManager.init()
     SolidExporter.init()
     AutoTessellateExporter.shapesDict = {}
+    GDMLTetrahedronExporter._volumes = {}
     AssemblyHelper.maxWww = 0
     AssemblyDict = {}
     usedGeant4Materials = set()
@@ -3314,7 +3328,7 @@ def isContainer(obj):
         return False
 
     # we cannot have an array as the containing solid of a container
-    if isArrayType(heads[0]):
+    if isArrayType(heads[0]) or isTetrahedra(heads[0]):
         return False
 
     # rest must not be solids, but only second is tested here
@@ -3398,6 +3412,12 @@ def topObj(obj):
         return obj
     else:
         return childObjects[obj][0]
+
+
+def isTetrahedra(obj):
+    """A solid cut into tetrahedra: exported as an assembly, not a volume."""
+    return getattr(getattr(obj, "Proxy", None), "Type",
+                   None) == "GDMLTetrahedron"
 
 
 def isMultiPlacement(obj):
@@ -5069,61 +5089,46 @@ class GDMLTetraExporter(GDMLSolidExporter):
 
 
 class GDMLTetrahedronExporter(GDMLSolidExporter):
+    """A solid cut into tetrahedra: an assembly of one volume for each."""
+
     def __init__(self, obj):
         super().__init__(obj, 'tet')
 
-    def export(self):
+    _volumes = {}       # object: its <volume> elements; see _beginExport
+
+    def exportVolumes(self):
+        """Write the solids and volumes of the tetrahedra, once.  Returns the
+        <volume> elements."""
         if self.exported():
-            return
+            return self._volumes[self.obj]
         super().export()
 
-        global structure
-        global solids
-        tetrahedronName = self.name()
-        print("Len Tet" + str(len(self.obj.Proxy.Tetra)))
-        count = 0
-        for t in self.obj.Proxy.Tetra:
-            tetraName = tetrahedronName + "_" + str(count)
-            v1Name = tetraName + "v1"
-            v2Name = tetraName + "v2"
-            v3Name = tetraName + "v3"
-            v4Name = tetraName + "v4"
-            exportDefine(v1Name, t[0])
-            exportDefine(v2Name, t[1])
-            exportDefine(v3Name, t[2])
-            exportDefine(v4Name, t[3])
-            ET.SubElement(
-                solids,
-                "tet",
-                {
-                    "name": tetraName,
-                    "vertex1": v1Name,
-                    "vertex2": v2Name,
-                    "vertex3": v3Name,
-                    "vertex4": v4Name,
-                },
-            )
-            lvName = "LVtetra" + str(count)
-            lvol = ET.SubElement(structure, "volume", {"name": lvName})
-            ET.SubElement(lvol, "materialref", {"ref": self.obj.material})
-            ET.SubElement(lvol, "solidref", {"ref": tetraName})
-            count += 1
+        mul = GDMLShared.getMult(self.obj)
+        scale = self.getScale() if self.hasScale() else (1, 1, 1)
+        volumes = []
+        for count, tetra in enumerate(self.obj.Proxy.getTetra(self.obj)):
+            tetraName = f"{self.name()}_{count}"
+            attrs = {"name": tetraName}
+            for n, corner in enumerate(tetra, 1):
+                attrs[f"vertex{n}"] = f"{tetraName}v{n}"
+                exportDefine(attrs[f"vertex{n}"],
+                             [mul * c * s for c, s in zip(corner, scale)])
+            ET.SubElement(solids, "tet", attrs)
+            volume = createXMLvolume("LV_" + tetraName)
+            addVolRef(volume, "LV_" + tetraName, self.obj, tetraName)
+            structure.append(volume)
+            volumes.append(volume)
+        self._volumes[self.obj] = volumes
+        return volumes
 
-        # Now put out Assembly
-        assembly = ET.SubElement(
-            structure, "assembly", {"name": tetrahedronName}
-        )
-        count = 0
-        for t in self.obj.Proxy.Tetra:
-            lvName = "Tetra" + str(count)
+    def exportAssembly(self, name):
+        """The <assembly> element with the tetrahedra in place."""
+        assembly = createXMLassembly(name)
+        for count, volume in enumerate(self.exportVolumes()):
             physvol = ET.SubElement(
-                assembly, "physvol", {"name": "PV_Tetra" + str(count)}
-            )
-            ET.SubElement(physvol, "volumeref", {"ref": lvName})
-            # ET.SubElement(physvol, 'position')
-            # ET.SubElement(physvol, 'rotation')
-            count += 1
-        self._exportScaled()
+                assembly, "physvol", {"name": f"PV_{self.name()}_{count}"})
+            ET.SubElement(physvol, "volumeref", {"ref": volume.get("name")})
+        return assembly
 
 
 class GDMLTorusExporter(GDMLSolidExporter):
