@@ -3159,14 +3159,55 @@ def buildDocTree(worldObj=None):
             kids = getattr(obj, "Group", []) or []
         return kids
 
+    daughters = {}
+
+    def daughtersOf(obj):
+        if obj not in daughters:
+            daughters[obj] = [c for c in childrenOf(obj) if c is not None
+                              and c.TypeId not in skippedTypes]
+        return daughters[obj]
+
+    leftOut = {}
+
+    def isLeftOut(obj):
+        """exportFlag is off, or that of everything in the volume."""
+        if obj not in leftOut:
+            leftOut[obj] = False     # breaks cycles
+            if not checkExportFlag(obj):
+                leftOut[obj] = True
+            else:
+                vol = obj.LinkedObject if obj.TypeId == "App::Link" else obj
+                if vol is not None and vol.TypeId == "App::Part":
+                    kids = daughtersOf(vol)
+                    leftOut[obj] = bool(kids) and all(map(isLeftOut, kids))
+        return leftOut[obj]
+
+    def exportedDaughters(obj):
+        """The daughters without those left out of the export.  A Gmsh
+        tessellation takes the place of its original, which may be the
+        solid that holds the other volumes."""
+        kids = daughtersOf(obj)
+        if obj.TypeId != "App::Part":
+            return kids              # a boolean needs its operands
+        found = []
+        for i, child in enumerate(kids):
+            if isLeftOut(child):
+                if obj is worldObj and i == 0:
+                    pass             # the world needs its solid
+                else:
+                    child = getattr(child, "tessellated", None)
+                    if child not in kids or isLeftOut(child):
+                        continue
+            if child not in found:
+                found.append(child)
+        return found
+
     def addDaughters(obj):
         if obj in childObjects:      # already processed (also breaks cycles)
             return
-        childObjects[obj] = []
-        for child in childrenOf(obj):
-            if child is None or child.TypeId in skippedTypes:
-                continue
-            childObjects[obj].append(child)
+        childObjects[obj] = exportedDaughters(obj)
+        # also those left out: a border surface may refer to one
+        for child in daughtersOf(obj):
             addDaughters(child)
 
     if worldObj is None and FreeCAD.GuiUp:
