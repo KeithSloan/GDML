@@ -3023,6 +3023,9 @@ class TessellateFeature:
             print("Action Tessellate")
             if hasattr(obj, "Shape"):
                 shape = obj.Shape.copy(False)
+                # Mesh it where it was drawn: the new volume gets its placement
+                placement = shape.Placement
+                shape.Placement = FreeCAD.Placement()
                 #mesh = MeshPart.meshFromShape( Shape=shape, Fineness=2,
                 #    SecondOrder=0, Optimize=1, AllowQuad=0,)
                 mesh = MeshPart.meshFromShape(Shape=shape, LinearDeflection=0.1,
@@ -3045,11 +3048,7 @@ class TessellateFeature:
                 # (matches the Gmsh path). Without this fp.Shape stays null
                 # and the object is invisible in the 3D view.
                 myTess.Proxy.createGeometry(myTess)
-                # Update Part Placment with source Placement
-                vol.Placement = obj.Placement
-                base = obj.Placement.Base
-                print(type(base))
-                myTess.Placement.Base = base.multiply(-1.0)
+                vol.Placement = placement
                 FreeCAD.ActiveDocument.recompute()
                 if FreeCAD.GuiUp:
                     ViewProvider(myTess.ViewObject)
