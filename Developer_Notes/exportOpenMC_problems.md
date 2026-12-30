@@ -17,6 +17,7 @@ design and does not touch it.
 | Mean atomic weight of an element ignored the abundances | element and mixture fractions out |
 | Materials within materials weighted twice | component fractions too small |
 | Names with a dot, e.g. `G4_1.2-DICHLOROBENZENE` | AttributeError |
+| MultiFuse and MultiCommon took the default material: they have `Shapes`, not `Objects` | wrong material, no warning |
 | Surfaces of different kinds with the same coefficients were merged | wrong geometry |
 | `GDMLOrb` read `rmin`, it has `r` | AttributeError |
 | `GDMLTwistedtrap` had the wrong base class | AttributeError |

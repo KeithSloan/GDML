@@ -1182,6 +1182,9 @@ def getMaterial(obj):
             print("Using default material")
             material = getDefaultMaterial()
 
+    elif getattr(obj, "Shapes", None):    # MultiFuse, MultiCommon
+        material = getMaterial(obj.Shapes[0])
+
     else:
         material = getDefaultMaterial()
 
