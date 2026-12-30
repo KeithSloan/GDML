@@ -4913,9 +4913,41 @@ class GDMLSampledTessellatedExporter(GDMLSolidExporter):
         self._exportScaled()
 
 
+def splitQuad(p):
+    """The two triangles of a quad with corners p[0..3], as indexes into p.
+    Of the two ways to cut it, the one with the larger smallest triangle:
+    the other may fold over (concave) or give a sliver."""
+    normal = (p[2] - p[0]).cross(p[3] - p[1])
+    ways = (((0, 1, 2), (0, 2, 3)), ((0, 1, 3), (1, 2, 3)))
+
+    def smallest(way):
+        return min((p[b] - p[a]).cross(p[c] - p[a]).dot(normal)
+                   for a, b, c in way)
+
+    return max(ways, key=smallest)
+
+
 class GDMLTessellatedExporter(GDMLSolidExporter):
     def __init__(self, obj):
         super().__init__(obj, 'tesselated')
+
+    def _addFacet(self, tess, prefix, index, points):
+        """Write a facet: index = its 3 or 4 vertex numbers.
+        Quads made by Gmsh are written as two triangles. Geant4 refuses a quad
+        that is not flat to 1e-11 mm (its volume is then wrong), splits every
+        quad itself, and is slower with quads: see benchmark/BENCHMARK.md."""
+        gmsh = getattr(getattr(self.obj, "Proxy", None), "Type",
+                       None) == "GDMLGmshTessellated"
+        corners = [tuple(range(len(index)))]
+        if len(index) == 4 and gmsh:
+            corners = splitQuad(points)
+        for facet in corners:
+            attrs = {f"vertex{n}": prefix + str(int(index[c]))
+                     for n, c in enumerate(facet, 1)}
+            attrs["type"] = "ABSOLUTE"
+            ET.SubElement(
+                tess, "triangular" if len(facet) == 3 else "quadrangular",
+                attrs)
 
     def export(self):
         if self.exported():
@@ -4964,8 +4996,7 @@ class GDMLTessellatedExporter(GDMLSolidExporter):
         placementCorrection = self.obj.Placement.inverse()
 
         # keepQuads mode: GmshShape is intentionally empty; export directly
-        # from proxy.vertex / proxy.facets to preserve all quads (including
-        # non-planar ones that cannot be represented as BRep faces).
+        # from proxy.vertex / proxy.facets.
         proxy = getattr(self.obj, "Proxy", None)
         if getattr(self.obj, "keepQuads", False) and proxy is not None \
                 and hasattr(proxy, "vertex") and hasattr(proxy, "facets"):
@@ -4977,35 +5008,8 @@ class GDMLTessellatedExporter(GDMLSolidExporter):
                     float(v.x) * mul, float(v.y) * mul, float(v.z) * mul
                 )
                 exportDefineVertex(tessVname, pt, i)
-            tri_count = quad_count = 0
             for f in facets:
-                if len(f) == 3:
-                    ET.SubElement(
-                        tess, "triangular",
-                        {
-                            "vertex1": tessVname + str(int(f[0])),
-                            "vertex2": tessVname + str(int(f[1])),
-                            "vertex3": tessVname + str(int(f[2])),
-                            "type": "ABSOLUTE",
-                        },
-                    )
-                    tri_count += 1
-                elif len(f) == 4:
-                    ET.SubElement(
-                        tess, "quadrangular",
-                        {
-                            "vertex1": tessVname + str(int(f[0])),
-                            "vertex2": tessVname + str(int(f[1])),
-                            "vertex3": tessVname + str(int(f[2])),
-                            "vertex4": tessVname + str(int(f[3])),
-                            "type": "ABSOLUTE",
-                        },
-                    )
-                    quad_count += 1
-            FreeCAD.Console.PrintMessage(
-                f"[GDML] keepQuads export: {len(vertex)} vertices,"
-                f" {tri_count} triangles, {quad_count} quads\n"
-            )
+                self._addFacet(tess, tessVname, f, [vertex[int(k)] for k in f])
         else:
             # Normal path: read from GmshShape (tri + BRep-representable quads)
             # or fp.Shape for GDMLTessellated.
@@ -5024,36 +5028,11 @@ class GDMLTessellatedExporter(GDMLSolidExporter):
 
             for f in _export_shape.Faces:
                 vertexes = f.OuterWire.OrderedVertexes
-                if len(f.Edges) == 3:
-                    i0 = vertexHashcodeDict[vertexes[0].hashCode()]
-                    i1 = vertexHashcodeDict[vertexes[1].hashCode()]
-                    i2 = vertexHashcodeDict[vertexes[2].hashCode()]
-                    ET.SubElement(
-                        tess,
-                        "triangular",
-                        {
-                            "vertex1": tessVname + str(i0),
-                            "vertex2": tessVname + str(i1),
-                            "vertex3": tessVname + str(i2),
-                            "type": "ABSOLUTE",
-                        },
-                    )
-                elif len(f.Edges) == 4:
-                    i0 = vertexHashcodeDict[vertexes[0].hashCode()]
-                    i1 = vertexHashcodeDict[vertexes[1].hashCode()]
-                    i2 = vertexHashcodeDict[vertexes[2].hashCode()]
-                    i3 = vertexHashcodeDict[vertexes[3].hashCode()]
-                    ET.SubElement(
-                        tess,
-                        "quadrangular",
-                        {
-                            "vertex1": tessVname + str(i0),
-                            "vertex2": tessVname + str(i1),
-                            "vertex3": tessVname + str(i2),
-                            "vertex4": tessVname + str(i3),
-                            "type": "ABSOLUTE",
-                        },
-                    )
+                if len(vertexes) in (3, 4):
+                    self._addFacet(
+                        tess, tessVname,
+                        [vertexHashcodeDict[v.hashCode()] for v in vertexes],
+                        [v.Point for v in vertexes])
         self._exportScaled()
 
 
