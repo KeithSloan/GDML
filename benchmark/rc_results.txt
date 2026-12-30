@@ -1,0 +1,14 @@
+
+
+====== Rect/Cyl Geometry — GDML Tessellation Benchmark ======
+Geometry: plate + 4 full cylinders + 2 half cylinders + 2 quarter cylinders
+Particle: gamma @ 1 MeV   Events: 1000
+
+Variant                               Tri     Quad    Total      MB    Wall(s)  Steps/evt     ms/evt
+-------------------------------- -------- -------- -------- ------- ---------- ---------- ----------
+FreeCAD default (tri)                5452        0     5452     0.8      0.023        9.5      0.023
+Gmsh full (tri)                      5452        0     5452     0.8      0.023        9.5      0.023
+Gmsh Min (quads->tri)                3056     1198     4254     0.7      0.099        9.5      0.099
+Gmsh Min Keep Quads                   784     2334     3118     0.6      0.112       12.1      0.112
+
+==============================================================

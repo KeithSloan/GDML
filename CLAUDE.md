@@ -89,14 +89,14 @@ Documents saved before May 2026 may have reactor isotopes/elements directly in t
 
 ## Gmsh Tessellation
 
-Two Gmsh-based commands:
-
 - **Gmsh Tessellate** — full Gmsh panel; user controls mesh type and characteristic lengths, iterative re-meshing before commit.
-- **Gmsh Min Tessellate** — STL-based recombination; produces minimal quad-dominant mesh (e.g. 6 quads for a cube vs 12 triangles).
+- **Gmsh Min Tessellate** and **Gmsh Min Quad** — disabled: shown greyed out (`GmshMinDisabled.IsActive()` is False). The code stays for reference and for the command tests. Fewer facets made Geant4 slower, not faster, and quads that are not flat gave wrong volumes: `benchmark/BENCHMARK.md`.
+
+**Never write quads made by Gmsh to GDML:** `GDMLTessellatedExporter._addFacet()` splits them. Geant4 refuses a quad that is not flat to 1e-11 mm and is slower with quads. Quads from an imported GDML file are kept as they are.
 
 `GmshUtils.initialize()` returns `False` (after telling the user) when gmsh is unusable; callers must stop. Do not offer Gmsh algorithm 9 (it segfaults), and do not use algorithm 8 for quads (it cuts across curved faces): see `setMeshParms()`.
 
-Both commands:
+The Gmsh commands:
 1. Create a `GmshTessellated` sibling object in the document tree.
 2. Set `exportFlag = False` on the original source object so it is suppressed from GDML export.
 3. Re-running on the same source object updates the existing tessellation in place.

@@ -1,0 +1,26 @@
+{
+  "fc_default": {
+    "tri": 88018,
+    "quad": 0,
+    "total": 88018,
+    "size_mb": 13.7
+  },
+  "gmsh": {
+    "tri": 88018,
+    "quad": 0,
+    "total": 88018,
+    "size_mb": 13.7
+  },
+  "gmsh_min": {
+    "tri": 45992,
+    "quad": 20970,
+    "total": 66962,
+    "size_mb": 11.9
+  },
+  "gmsh_min_quads": {
+    "tri": 13518,
+    "quad": 37159,
+    "total": 50677,
+    "size_mb": 10.5
+  }
+}

@@ -154,7 +154,7 @@ Full documentation is available on the [GDML Workbench Wiki](https://github.com/
 - [Scaled objects](https://github.com/KeithSloan/GDML/wiki#scaled-objects)
 - [Optical properties](https://github.com/KeithSloan/GDML/wiki/Optical-Support)
 - [Import of OBJ files](https://github.com/KeithSloan/GDML/wiki/Import-of-OBJ-file)
-- [Gmsh Min Tessellate](https://github.com/KeithSloan/GDML/wiki/Gmsh---Min-Tessellate)
+- [The Gmsh Min experiment](https://github.com/KeithSloan/GDML/wiki/Gmsh---Min-Tessellate): why fewer facets were not faster
 
 ---
 
@@ -173,18 +173,19 @@ Creates a GDML tessellated solid from any FreeCAD shape using FreeCAD's built-in
 Opens a Gmsh panel with controls for mesh type (Triangular, Quadrangular) and characteristic lengths. Allows iterative re-meshing before committing.
 
 - **Triangular** — triangles only.
-- **Quadrangular** — mostly quads, with triangles where facets do not pair up. Before 2.2.21 this option produced only triangles and could cut across curved faces at coarse settings, so re-mesh curved parts made with it.
+- **Quadrangular** — mostly quads, with triangles where facets do not pair up. On export each quad is written as two triangles, so for Geant4 there is nothing to gain: use Triangular. Before 2.2.21 this option produced only triangles and could cut across curved faces at coarse settings, so re-mesh curved parts made with it.
 
 The Parallelograms option was removed in 2.2.21 because it could crash Gmsh, and FreeCAD with it.
 
-As with Gmsh Min Tessellate, the original source object is suppressed from GDML export and only the resulting **GmshTessellated** object is written.
+A new **GmshTessellated** object is created next to the source object in the document tree. On export, **only the GmshTessellated object is written to GDML** — the source object is suppressed (its `exportFlag` property is set to `False`). Running the command again, on either of them, updates the existing tessellation in place.
 
-### Gmsh Min Tessellate
-![GDML Gmsh Min icon](freecad/gdml/Resources/icons/GDML_Tess_Gmsh_Min.svg)
+### Gmsh Min Tessellate (disabled)
 
-Tessellates the selected object using Gmsh's STL-based recombination algorithm. A cube, for example, becomes 6 quad facets rather than 12 triangles, keeping GDML files compact.
+An experiment: join triangles into quads, so that Geant4 has fewer facets and runs faster. It does not work out. Geant4 is slower with quads (4 to 58 times in our benchmark), and it refuses quads that are not exactly flat, which gave wrong volumes for turned objects. The two commands (Gmsh Min and Gmsh Min Quad) are still shown, but greyed out. Use **Tessellate** or **Tessellate with Gmsh**.
 
-When Gmsh Min Tessellate is run on an object, a new **GmshTessellated** object is created as a sibling in the document tree. On export, **only the GmshTessellated object is written to GDML** — the original source object is automatically suppressed (its `exportFlag` property is set to `False`). Re-running the command on the same source object updates the existing tessellation in place.
+Documents with objects made by them still open. **Export them again:** quads made by Gmsh are now written as triangles, which puts the GDML file right.
+
+The tests and the reasons are in [benchmark/BENCHMARK.md](benchmark/BENCHMARK.md) and on the [wiki](https://github.com/KeithSloan/GDML/wiki/Gmsh---Min-Tessellate).
 
 ### Mesh ↔ Tessellated conversion
 - **FC Mesh → GDML Tessellated** ![icon](freecad/gdml/Resources/icons/GDML_Mesh2Tess.svg) — converts any FreeCAD mesh (STL, PLY, etc.) to a GDML tessellated solid
