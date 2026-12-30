@@ -3878,69 +3878,81 @@ class ResetWorldFeature:
 class CompoundFeature:
     def Activated(self):
 
-        from .GDMLObjects import GDMLcommon
+        from .exportGDML import checkGDML
         import ObjectsFem
 
+        def findMaterial(group, name):
+            """The material called name, also if it is in a group (Geant4)"""
+            for n in group.OutList:
+                if n.Label == name and hasattr(n, "density"):
+                    return n
+                found = findMaterial(n, name)
+                if found is not None:
+                    return found
+
+        def density(n):
+            """Of the GDML material, for FEM: Dvalue is in g/cm3 or Dunit"""
+            if hasattr(n, "Dvalue"):
+                unit = getattr(n, "Dunit", "") or "g/cm3"
+                try:
+                    q = FreeCAD.Units.Quantity(
+                        f"{n.Dvalue} {unit.replace('cm3', 'cm^3')}"
+                        .replace("m3", "m^3"))
+                    return f"{q.getValueAs('kg/m^3').Value} kg/m^3"
+                except Exception as e:
+                    FreeCAD.Console.PrintWarning(
+                        f"Density of {n.Label}: {e}\n")
+            return f"{n.density} kg/m^3"
+
         def allocateMaterial(doc, analObj, materials, material):
-            print("Allocate Material : ", material)
-            for n in materials.OutList:
-                if n.Label == material:
-                    print("Found Material")
-                    matObj = ObjectsFem.makeMaterialSolid(doc, material)
-                    mat = matObj.Material
-                    mat["Name"] = material
-                    mat["Density"] = str(n.density) + " kg/m3"
-                    mat["ThermalConductivity"] = str(n.conduct) + " W/m/K"
-                    mat["ThermalExpansionCoefficient"] = (
-                        str(n.expand) + " m/m/K"
-                    )
-                    mat["SpecificHeat"] = str(n.specific) + " J/kg/K"
-                    # print(mat)
-                    # print(mat['Density'])
-                    matObj.Material = mat
-                    analObj.addObject(matObj)
+            n = findMaterial(materials, material)
+            if n is None:
+                FreeCAD.Console.PrintWarning(
+                    f"Material {material} not found: not in the analysis\n")
+                return
+            matObj = ObjectsFem.makeMaterialSolid(doc, material)
+            mat = matObj.Material
+            mat["Name"] = material
+            mat["Density"] = density(n)
+            mat["ThermalConductivity"] = str(n.conduct) + " W/m/K"
+            mat["ThermalExpansionCoefficient"] = str(n.expand) + " m/m/K"
+            mat["SpecificHeat"] = str(n.specific) + " J/kg/K"
+            matObj.Material = mat
+            analObj.addObject(matObj)
 
-        def addToList(objList, matList, obj):
-            print(obj.Name)
-            if hasattr(obj, "Proxy"):
-                # print("Has proxy")
-                # material_object = ObjectsFem.makeMaterialSolid \
-                #                  (doc,obj.Name+"-Material")
-                # allocateMaterial(material_object, obj.Material)
-                if isinstance(obj.Proxy, GDMLcommon):
-                    objList.append(obj)
-                    if obj.material not in matList:
-                        matList.append(obj.material)
-
-            if obj.TypeId == "App::Part" and hasattr(obj, "OutList"):
-                # if hasattr(obj,'OutList') :
-                # print("Has OutList + len "+str(len(obj.OutList)))
+        def addMaterials(matList, obj):
+            """The materials of the solids in obj, each once"""
+            if checkGDML(obj) and hasattr(obj, "material"):
+                if obj.material not in matList:
+                    matList.append(obj.material)
+            elif hasattr(obj, "OutList"):
                 for i in obj.OutList:
-                    # print('Call add to List '+i.Name)
-                    addToList(objList, matList, i)
+                    addMaterials(matList, i)
 
         def myaddCompound(obj, count):
             # count == 0 World Volume
             print("Add Compound " + obj.Label)
-            volList = []
+            doc = obj.Document
+            # The volumes in obj, not the solids in them: a compound takes the
+            # place of a volume into account, but not that of the volume that
+            # a solid is in, so all solids ended up at the origin.
+            parts = [o for o in obj.Group
+                     if o.TypeId in ("App::Part", "App::Link")]
+            if count != 0:           # the solid of the world is left out
+                parts = [o for o in obj.Group if checkGDML(o)] + parts
+            if not parts:
+                FreeCAD.Console.PrintError(
+                    f"{obj.Label} has no volumes for a compound\n")
+                return
             matList = []
-            addToList(volList, matList, obj)
-            if count == 0:
-                del volList[0]
-                del matList[0]
-            # DO not delete World Material as it may be repeat
-            print("vol List")
-            print(volList)
-            print("Material List")
-            # print(matList)
-            doc = FreeCAD.activeDocument()
+            for p in parts:
+                addMaterials(matList, p)
             analysis_object = ObjectsFem.makeAnalysis(doc, "Analysis")
-            materials = FreeCAD.ActiveDocument.Materials
             for m in matList:
-                allocateMaterial(doc, analysis_object, materials, m)
+                allocateMaterial(doc, analysis_object, doc.Materials, m)
             comp = obj.newObject("Part::Compound", "Compound")
-            comp.Links = volList
-            FreeCAD.ActiveDocument.recompute()
+            comp.Links = parts
+            doc.recompute()
 
         objs = FreeCADGui.Selection.getSelection()
         # if len(obj.InList) == 0: # allowed only for for top level objects

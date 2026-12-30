@@ -3189,8 +3189,19 @@ def buildDocTree(worldObj=None):
 
     def daughtersOf(obj):
         if obj not in daughters:
-            daughters[obj] = [c for c in childrenOf(obj) if c is not None
-                              and c.TypeId not in skippedTypes]
+            kids = []
+            for c in childrenOf(obj):
+                if c is None:
+                    continue
+                if c.TypeId == "Part::Compound" and obj.TypeId == "App::Part":
+                    # The compound for FEM (Add Compound) has taken the
+                    # volumes over in the tree: they still belong to obj.
+                    kids += [m for m in c.Links if m in obj.Group
+                             and (m.TypeId == "App::Part" or checkGDML(m)
+                                  or m.TypeId == "App::Link")]
+                elif c.TypeId not in skippedTypes:
+                    kids.append(c)
+            daughters[obj] = kids
         return daughters[obj]
 
     leftOut = {}
