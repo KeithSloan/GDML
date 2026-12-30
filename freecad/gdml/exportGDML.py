@@ -1081,6 +1081,16 @@ class SurfaceManager:
         return
 
     @staticmethod
+    def globalPlacement(vol):
+        """Where a volume (App::Part, or a link to one) is in the world.
+        Both volumes of a border surface have to be placed in the same frame
+        to see whether they touch, also if they are in different volumes."""
+        parent = vol.getParentGeoFeatureGroup()
+        if parent is None:
+            return vol.Placement
+        return parent.getGlobalPlacement() * vol.Placement
+
+    @staticmethod
     def getPVobject(doc, name_or_obj):
         '''
         In an older version of GDMLbordersurface the two properties
@@ -1258,7 +1268,8 @@ class SurfaceManager:
         # the optical surface property.
         if isContainer(vol):
             obj = childObjects[vol][0]
-            return [(obj, placement * obj.Placement, volLabel)]
+            # not placement * obj.Placement: obj.Shape is already placed
+            return [(obj, placement, volLabel)]
 
         # vol must be an assembly, recurse
         for obj in childObjects[vol]:
@@ -1327,11 +1338,13 @@ class SurfaceManager:
                 if isinstance(obj.Proxy, GDMLbordersurface):
                     print("Border Surface")
                     obj1 = SurfaceManager.getPVobject(doc, obj.PV1)
-                    candSet1 = SurfaceManager.getSubVols(obj1, obj1.Placement)
+                    candSet1 = SurfaceManager.getSubVols(
+                        obj1, SurfaceManager.globalPlacement(obj1))
                     print(f"Candidates 1 : {obj1.Label} {len(candSet1)}")
                     printSet("Candidate1", candSet1)
                     obj2 = SurfaceManager.getPVobject(doc, obj.PV2)
-                    candSet2 = SurfaceManager.getSubVols(obj2, obj2.Placement)
+                    candSet2 = SurfaceManager.getSubVols(
+                        obj2, SurfaceManager.globalPlacement(obj2))
                     print(f"Candidates 2 : {obj2.Label} {len(candSet2)}")
                     printSet("Candidate2", candSet2)
                     # default for old borderSurface Objects

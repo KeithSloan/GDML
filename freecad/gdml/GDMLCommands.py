@@ -450,6 +450,9 @@ class noCommonFacePrompt(QtGui.QDialog):
 
 class SetBorderSurfaceFeature:
 
+    NEED = ("Need to select One Surface from \n     <opticals | Surfaces>\n"
+            "and two Parts with a common surface")
+
     def Activated(self):
         from .exportGDML import buildDocTree, SurfaceManager
 
@@ -457,9 +460,7 @@ class SetBorderSurfaceFeature:
         sel = FreeCADGui.Selection.getSelectionEx()
         # print(len(sel))
         if len(sel) != 3:
-            msg = "Need to select One Surface from \n     <opticals | Surfaces>\nand two Parts with a common surface"
-            self.popup(msg)
-            print(msg)
+            self.popup(self.NEED)
             return
 
         # Attempt at fix need to buildDocTree ?
@@ -497,37 +498,30 @@ class SetBorderSurfaceFeature:
                             surfaceObj = obj
 
         doc = FreeCAD.ActiveDocument
-        print(f"Surface Obj {surfaceObj.Name}")
-        # print(f'Part List {partList}')
-        if surfaceObj is not None and len(partList) == 2:
-            print("Action set Border Surface")
-            #            commonFaceFlag, commonFaces = self.checkCommonFace(partList)
-            dict1 = SurfaceManager.getSubVols(partList[0], FreeCAD.Placement())
-            dict2 = SurfaceManager.getSubVols(partList[1], FreeCAD.Placement())
-            commonFaceFlag = False
-            for assem1, list1 in dict1.items():
-                for assem2, list2 in dict2.items():
-                    for pair1 in list1:
-                        for pair2 in list2:
-                            obj1 = pair1[0]
-                            obj2 = pair2[0]
-                            if hasattr(obj1, "Shape") and hasattr(
-                                obj2, "Shape"
-                            ):
-                                commonFaceFlag = SurfaceManager.checkFaces(pair1, pair2)
-                                if commonFaceFlag is True:
-                                    break
-            if commonFaceFlag is True:
-                self.SetBorderSurface(
-                    doc, surfaceObj, partList, commonFaceFlag
-                )
+        if surfaceObj is None or len(partList) != 2:
+            self.popup(self.NEED)
+            return
+        print("Action set Border Surface")
+        #            commonFaceFlag, commonFaces = self.checkCommonFace(partList)
+        dict1, dict2 = (
+            SurfaceManager.getSubVols(
+                p, SurfaceManager.globalPlacement(p))
+            for p in partList)
+        commonFaceFlag = any(
+            SurfaceManager.checkFaces(pair1, pair2)
+            for list1 in dict1.values() for pair1 in list1
+            for list2 in dict2.values() for pair2 in list2)
+        if commonFaceFlag is True:
+            self.SetBorderSurface(
+                doc, surfaceObj, partList, commonFaceFlag
+            )
 
-            else:
-                print("No Valid common Face")
-                dialog = noCommonFacePrompt()
-                dialog.exec_()
-                if dialog.retStatus == 1:
-                    self.SetBorderSurface(doc, surfaceObj, partList, False)
+        else:
+            print("No Valid common Face")
+            dialog = noCommonFacePrompt()
+            dialog.exec_()
+            if dialog.retStatus == 1:
+                self.SetBorderSurface(doc, surfaceObj, partList, False)
 
         return
 
@@ -557,7 +551,7 @@ class SetBorderSurfaceFeature:
         GDMLbordersurface(
             obj,
             surfaceName,
-            surfaceObj.Name,
+            surfaceObj.Label,  # the name it is exported with
             partList[0],
             partList[1],
             commonFaceFlg,
