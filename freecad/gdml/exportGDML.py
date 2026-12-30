@@ -3175,6 +3175,12 @@ def buildDocTree(worldObj=None):
             leftOut[obj] = False     # breaks cycles
             if not checkExportFlag(obj):
                 leftOut[obj] = True
+                if hasattr(obj, "tessellated") and obj.tessellated is None:
+                    GDMLLog.warning(
+                        f"{obj.Label} not exported: its exportFlag is off, "
+                        f"and the tessellation that replaced it is gone")
+                else:
+                    GDMLLog.info(f"{obj.Label} not exported: exportFlag is off")
             else:
                 vol = obj.LinkedObject if obj.TypeId == "App::Link" else obj
                 if vol is not None and vol.TypeId == "App::Part":
