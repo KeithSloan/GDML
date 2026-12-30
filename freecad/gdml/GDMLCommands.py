@@ -262,9 +262,9 @@ class ColourMapFeature:
 
 
 class GDMLSetSkinSurface(QtGui.QDialog):
-    def __init__(self, sel):
+    def __init__(self, obj):
         super(GDMLSetSkinSurface, self).__init__()
-        self.select = sel
+        self.obj = obj  # the volume (App::Part)
         self.initUI()
 
     def initUI(self):
@@ -272,16 +272,11 @@ class GDMLSetSkinSurface(QtGui.QDialog):
         self.setGeometry(150, 150, 250, 250)
         self.setWindowTitle("Set Skin Surface")
         self.surfacesCombo = QtGui.QComboBox()
-        # May have been moved
-        opticals = FreeCAD.ActiveDocument.getObject("Opticals")
-        print(opticals.Group)
-        for g in opticals.Group:
-            if g.Name == "Surfaces":
-                self.surfList = []
-                for s in g.Group:
-                    print(s.Name)
-                    self.surfList.append(s.Name)
-        self.surfList.append("None")
+        from .GDMLObjects import getSurfsListFromGroup
+
+        # labels: that is what is exported, and what the volumes list
+        names = getSurfsListFromGroup(FreeCAD.ActiveDocument) or []
+        self.surfList = [n for n in names if n != "None"] + ["None"]
         self.surfacesCombo.addItems(self.surfList)
         # self.surfacesCombo.currentIndexChanged.connect(self.surfaceChanged)
         self.buttonSet = QtGui.QPushButton(
@@ -295,20 +290,16 @@ class GDMLSetSkinSurface(QtGui.QDialog):
 
     def onSet(self):
         surf = self.surfacesCombo.currentText()
-        obj = self.select[0].Object
-        print(self.select[0].Object)
-        print(surf)
-        if hasattr(obj, "SkinSurface"):
-            obj.SkinSurface = surf
-        else:
-            obj.addProperty(
+        if not hasattr(self.obj, "SkinSurface"):
+            self.obj.addProperty(
                 "App::PropertyEnumeration",
                 "SkinSurface",
                 "GDML",
                 "SkinSurface",
             )
-            obj.SkinSurface = self.surfLst
-            obj.SkinSurface = self.surfList.index(surf)
+        # all surfaces there are now: some may be newer than the volume
+        self.obj.SkinSurface = self.surfList
+        self.obj.SkinSurface = surf
         self.close()
 
     def surfaceChanged(self, index):
@@ -332,7 +323,7 @@ class SetSkinSurfaceFeature:
             else:
                 obj = s.Object
             if obj.TypeId == "App::Part":
-                dialog = GDMLSetSkinSurface(sel)
+                dialog = GDMLSetSkinSurface(obj)
                 dialog.exec_()
         return
 
