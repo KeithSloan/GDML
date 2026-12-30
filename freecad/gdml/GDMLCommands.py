@@ -2954,7 +2954,6 @@ class AddTessellateTask:
                         "App::PropertyEnumeration","meshType","GmshParms", \
                             "Mesh Type")
                     self.tess.meshType = ["Triangular", "Quadrangular"]
-                    self.tess.meshType = self.tess.meshType.index(mshType)
                     self.tess.addProperty(
                         "App::PropertyLength","meshMaxLen","GmshParms", \
                         "Mesh Max Len")
