@@ -120,6 +120,11 @@ def getSelectedMaterial():
     return getDefaultMaterial()
 
 
+def getObjectMaterial(obj):
+    """The object's own material, else the selected or default one."""
+    return getattr(obj, "material", None) or getSelectedMaterial()
+
+
 def getDefaultMaterial():
     params = FreeCAD.ParamGet("User parameter:BaseApp/Preferences/Mod/GDML")
     material = params.GetString("defaultMaterial", "").strip()
@@ -2759,7 +2764,7 @@ class AddMinTessellateTask:
                             "Part::FeaturePython", name)
                     GDMLGmshTessellated( self.tess, self.obj,
                          getMeshLen(self.obj), self.vertex, self.facets,
-                        "mm", getSelectedMaterial())
+                        "mm", getObjectMaterial(self.obj))
                     self.tess.addProperty(
                         "App::PropertyFloat","surfaceDev","GmshParms", \
                         "Surface Deviation")
@@ -2949,7 +2954,7 @@ class AddTessellateTask:
                             "Part::FeaturePython", name)
                     GDMLGmshTessellated( self.tess, self.obj,
                          getMeshLen(self.obj), self.vertex, self.facets,
-                        "mm", getSelectedMaterial())
+                        "mm", getObjectMaterial(self.obj))
                     self.tess.addProperty(
                         "App::PropertyEnumeration","meshType","GmshParms", \
                             "Mesh Type")
@@ -3030,10 +3035,7 @@ class TessellateFeature:
                 vol = createPartVol(obj)
                 print(obj.Label)
                 print(obj.Placement)
-                if hasattr(obj, "material"):
-                    mat = obj.material
-                else:
-                    mat = getSelectedMaterial()
+                mat = getObjectMaterial(obj)
                 myTess = vol.newObject("Part::FeaturePython", name)
                 # GDMLTessellated(myTess,mesh.Topology[0],mesh.Topology[1], \
                 GDMLTessellated(
