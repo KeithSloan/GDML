@@ -93,7 +93,7 @@ autotest/run_geant4.sh autotest_results/<run>
 # freecadcmd: two exports in a row and two documents - same bytes; a saved
 # file - the same design; an empty world
 FREECAD_EXECUTABLE=/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd \
-    python3 -m unittest freecad/gdml/tests/export_rerun/test_export_rerun.py
+    python3 freecad/gdml/tests/export_rerun/test_export_rerun.py
 ```
 
 Over the whole test collection (from the test repo):
@@ -347,7 +347,7 @@ volume, and everything else exactly.
       with 1 November; scripting API self-test.
 - [x] **FreeCAD 26.3** with GDML 2.2.18: full run, Geant4 comparison,
       second-export and headless runs.
-- [ ] Enlarge the world boxes of `PathArray` and `array-of-array-of-solid`.
+- [x] Enlarge the world boxes of `PathArray` and `array-of-array-of-solid`.
 - [ ] Export log on Windows (written to be portable; not yet run there).
 - [x] Resolve the open items of the 1.1.3 round; refresh the committed
       baselines once the exports are confirmed against Geant4 (done on
