@@ -175,6 +175,8 @@ Opens a Gmsh panel with controls for mesh type (Triangular, Quadrangular) and ch
 - **Triangular** — triangles only.
 - **Quadrangular** — mostly quads, with triangles where facets do not pair up. On export each quad is written as two triangles, so for Geant4 there is nothing to gain: use Triangular. Before 2.2.21 this option produced only triangles and could cut across curved faces at coarse settings, so re-mesh curved parts made with it.
 
+Select one object, several, or a volume or group for all the solids in it. With several, one panel meshes them all, and each gets lengths to suit its own size; untick **Lengths to suit the size of each object** to use the same values for all. The tessellations keep the names of the originals. If one object cannot be meshed, the others still are, and a message says which was not.
+
 The Parallelograms option was removed in 2.2.21 because it could crash Gmsh, and FreeCAD with it.
 
 A new **GmshTessellated** object is created next to the source object in the document tree. On export, **only the GmshTessellated object is written to GDML** — the source object is suppressed (its `exportFlag` property is set to `False`). Running the command again, on either of them, updates the existing tessellation in place.

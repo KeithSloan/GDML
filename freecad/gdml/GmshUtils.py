@@ -555,6 +555,9 @@ def meshObject(obj, dim, algol, lm, lc, lp):
     print(f"mesh Object dim {dim} algol {algol} lm {lm} lc {lc} lp {lp}")
     gmsh.clear()
     setMeshParms(algol, lm, lc, lp)
+    # initialize() sets 1 mm, too much for the curves of a small object
+    gmsh.option.setNumber("Mesh.CharacteristicLengthMin",
+                          min(1.0, getMeshLen(obj) / 10))
     if hasattr(obj, "Shape"):
         return meshObjShape(obj, dim)
 

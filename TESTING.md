@@ -387,6 +387,7 @@ Run B (all files in one session) was not repeated for this release.
 | Set Border Surface | the volumes are compared where they are in the world; says what to select |
 | Decimate | Decimate To Size does something; works on a mesh |
 | Tess2Mesh | works on facets with four corners and on Gmsh tessellations |
+| Gmsh Tessellate | works on several objects, and on a selected volume or group (issue 185); small round parts keep their shape (a 6 mm pin lost 15 % of its volume with the default lengths); the tessellation of a boolean is shown |
 | Tetrahedron | the GDML file can be read by Geant4; the tetrahedra are saved with the document; a panel for the mesh size, with a coarser default; meshing again replaces them |
 | Mesh Size | new: number of elements, edge lengths and volume of a mesh |
 | Add Compound | finds the solids, each in its place, with the density of its material |
@@ -396,10 +397,19 @@ Linux x86_64, FreeCAD 26.3.0 (conda-forge), Geant4 11.5.0 (conda-forge):
 
 | run | result |
 |---|---|
-| Menu commands | 100 tests, all `OK`; no known bugs left |
+| Menu commands | 104 tests, all `OK`; no known bugs left |
 | A. fresh FreeCAD per file | 104 files: 102 `OK`, 2 `OK_WITH_WARNINGS`, as with 2.2.22; every export byte for byte the same |
 | Tetrahedra in Geant4 | a 30 x 20 x 10 mm block: 1310 tetrahedra, no overlaps, 6000 mm³, in the right place; test files `Tetrahedra-block` (18) and `Tetrahedra-block_with_hole` (77): MATCH |
 | Tetrahedra at the default size | block 30 x 20 x 10 mm: 150; plate 100 x 60 x 5 mm with 15 holes: 4212 (about 38000 with the size used before); same volume in Geant4 as in FreeCAD, 35088.8 mm³ for the two |
+
+macOS arm64, FreeCAD 26.3.0, before the Gmsh Tessellate change, which does not touch the export:
+
+| run | result |
+|---|---|
+| Menu commands | 100 tests, all `OK` |
+| A. fresh FreeCAD per file (`gdml-2.2.23`) | 106 files: 104 `OK`, 2 `OK_WITH_WARNINGS`, as with 2.2.22 |
+| A with every shape rebuilt (`gdml-2.2.23-rebuild`, `AT_REBUILD=1`) | the same |
+| Geant4, both runs | 86 `MATCH`, Sweep `DIFF` (1.06 %, as before), EmptyWorld `EMPTY` |
 
 ## TODO
 

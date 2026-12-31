@@ -176,6 +176,89 @@ def gmshOriginal(obj):
     return None
 
 
+def isGroup(obj):
+    return (obj.TypeId == "App::Part"
+            or obj.isDerivedFrom("App::DocumentObjectGroup"))
+
+
+def solidsToMesh(selection):
+    """The objects to mesh, each once: those selected and, for a volume or a
+    group, the solids in it.  In a volume, what is only used by another solid
+    (the parts of a boolean) and the box of the world are left out."""
+    from .exportGDML import findWorld
+
+    try:
+        world = findWorld(FreeCAD.ActiveDocument)
+    except ValueError:      # not a GDML document, as after opening a STEP file
+        world = None
+    found = []
+
+    def add(obj):
+        if obj is not None and obj not in found:
+            found.append(obj)
+
+    def inside(group):
+        first = group == world
+        for obj in group.Group:
+            if isGroup(obj):
+                inside(obj)
+                continue
+            if not getattr(getattr(obj, "Shape", None), "Faces", []):
+                continue
+            box, first = first, False
+            if box or any(not isGroup(user) and hasattr(user, "Shape")
+                          and getattr(user, "tessellated", None) != obj
+                          and getattr(user, "tetrahedra", None) != obj
+                          for user in obj.InList):
+                continue
+            kind = getattr(getattr(obj, "Proxy", None), "Type", "")
+            if kind == "GDMLGmshTessellated":
+                obj = next((x for x in obj.InList
+                            if getattr(x, "tessellated", None) == obj), None)
+            elif kind == "GDMLTetrahedron" or (
+                    getattr(obj, "exportFlag", True) is False
+                    and getattr(obj, "tessellated", None) is None):
+                continue
+            add(obj)
+
+    for obj in selection:
+        if isGroup(obj):
+            inside(obj)
+        elif getattr(getattr(obj, "Proxy", None), "Type",
+                     "") == "GDMLGmshTessellated":
+            add(gmshOriginal(obj))
+        elif getattr(getattr(obj, "Shape", None), "Faces", []):
+            add(obj)
+        else:
+            FreeCAD.Console.PrintWarning(
+                f"{obj.Label} is not meshed: it has no faces\n")
+    return found
+
+
+def gmshDefaults(obj):
+    """What the Gmsh panel starts with: mesh type, max length, curve length
+    and length from point, those of the last time if there was one."""
+    from .GmshUtils import getMeshLen
+
+    box = obj.Shape.BoundBox
+    size = getMeshLen(obj)
+    longest = (box.XLength + box.YLength + box.ZLength) / 3
+    # Gmsh takes the curve length as the number of facets round a circle: with
+    # the 3 that a pin of 30 mm would get, it lost 15 % of its volume.
+    # 0 would mean no limit
+    values = ["Triangular",
+              str(int(longest)) if longest >= 1 else f"{longest:.2g}",
+              str(max(int(size), 12)), str(max(int(size), 1))]
+    tess = getattr(obj, "tessellated", None) or obj
+    if hasattr(tess, "meshType"):
+        values[0] = str(tess.meshType)
+    for i, name in enumerate(
+            ("meshMaxLen", "meshCurveLen", "meshPointFromLen"), 1):
+        if hasattr(tess, name):
+            values[i] = f"{getattr(tess, name).Value:g}"
+    return values
+
+
 def setGmshParms(tess, *parms):
     """Keep what the tessellation was made with: (type, name, text, value).
     It may lack some, if the other Gmsh command made it."""
@@ -2425,9 +2508,9 @@ class DecimateFeature:
 
 
 class AddTessellateWidget(QtGui.QWidget):
-    def __init__(self, Obj, GmshType, *args):
+    def __init__(self, objs, GmshType, *args):
         QtGui.QWidget.__init__(self, *args)
-        self.Obj = Obj
+        Obj = self.Obj = objs[0]
         self.setWindowTitle(translate("GDML", "Tessellate with Gmsh"))
         bboxGroup = QtGui.QGroupBox("Objects Bounding Box")
         laybbox = QtGui.QHBoxLayout()
@@ -2441,14 +2524,24 @@ class AddTessellateWidget(QtGui.QWidget):
             QtGui.QLabel("Depth : " + str(Obj.Shape.BoundBox.ZLength))
         )
         bboxGroup.setLayout(laybbox)
-        maxl = int( ( Obj.Shape.BoundBox.XLength + Obj.Shape.BoundBox.YLength \
-             + Obj.Shape.BoundBox.ZLength) / 3
-        )
-        # FreeCAD default mesher uses maxDimension/10 as characteristic length.
-        # Use the same formula as the default for curveLen and pointLen so that
-        # Gmsh full produces a mesh density comparable to FC default out of the box.
-        from .GmshUtils import getMeshLen as _getMeshLen
-        _fcDefaultMeshLen = str(int(_getMeshLen(Obj)))
+        # With several objects: their names, and whether each has its own size
+        self.objects = QtGui.QLabel()
+        self.ownSize = QtGui.QCheckBox(
+            translate("GDML", "Lengths to suit the size of each object"))
+        self.ownSize.setToolTip(translate(
+            "GDML", "Untick it to use the lengths below for all of them"))
+        if len(objs) > 1:
+            bboxGroup.setVisible(False)
+            names = [o.Label for o in objs]
+            text = ", ".join(names[:5]) + (", ..." if len(names) > 5 else "")
+            self.objects.setText(f"{len(objs)} objects: {text}")
+            self.objects.setWordWrap(True)
+            self.objects.setToolTip("\n".join(names))
+            self.ownSize.setChecked(True)
+        else:
+            self.objects.setVisible(False)
+            self.ownSize.setVisible(False)
+        mshType, mshMaxLen, mshCurveLen, mshLenFromPoint = gmshDefaults(Obj)
         # Current Mesh Info
         self.meshInfoGroup = QtGui.QGroupBox("Mesh Info")
         meshInfo = QtGui.QHBoxLayout()
@@ -2476,23 +2569,6 @@ class AddTessellateWidget(QtGui.QWidget):
         #self.maxLen = iField("Max Length", 5, str(maxl))
         # Mesh Parameters
         self.meshParmsGroup = QtGui.QGroupBox("Mesh Characteristics")
-        # self.tess is set to Obj or Obj.tessellated or
-        if hasattr(self.tess, "meshType"):
-            mshType = str(self.tess.meshType)
-        else:
-            mshType = 'Triangular'
-        if hasattr(self.tess, "meshMaxLen"):
-            mshMaxLen = f"{self.tess.meshMaxLen.Value:g}"
-        else:
-            mshMaxLen = str(maxl)      # Set from Bounding Box
-        if hasattr(self.tess, "meshCurveLen"):
-            mshCurveLen = f"{self.tess.meshCurveLen.Value:g}"
-        else:
-            mshCurveLen = _fcDefaultMeshLen
-        if hasattr(self.tess, "meshPointFromLen"):
-            mshLenFromPoint = f"{self.tess.meshPointFromLen.Value:g}"
-        else:
-            mshLenFromPoint = _fcDefaultMeshLen
         self.meshType = QtGui.QComboBox()
         # Gmsh's Parallelograms algorithm (9) is not offered: it can segfault,
         # which takes FreeCAD down with it.
@@ -2506,19 +2582,29 @@ class AddTessellateWidget(QtGui.QWidget):
         self.meshParmsLayout.addWidget(self.maxLen, 0, 1)
         self.meshParmsLayout.addWidget(self.curveLen, 1, 0)
         self.meshParmsLayout.addWidget(self.pointLen, 1, 1)
+        self.meshParmsLayout.addWidget(self.ownSize, 2, 0, 1, 2)
         self.meshParmsGroup.setLayout(self.meshParmsLayout)
+        self.ownSize.toggled.connect(self.lengthsEnabled)
+        self.lengthsEnabled(self.ownSize.isChecked())
         self.buttonMesh = QtGui.QPushButton(translate("GDML", GmshType))
         layoutAction = QtGui.QHBoxLayout()
         layoutAction.addWidget(self.buttonMesh)
         self.Vlayout = QtGui.QVBoxLayout()
+        self.Vlayout.addWidget(self.objects)
         self.Vlayout.addWidget(bboxGroup)
         self.Vlayout.addWidget(self.meshInfoGroup)
         self.Vlayout.addWidget(self.meshParmsGroup)
         self.Vlayout.addLayout(layoutAction)
         self.setLayout(self.Vlayout)
+        if len(objs) > 1:
+            meshCounts = False
         if meshCounts == False:
             print(f"Not previously Tessellated")
             self.meshInfoGroup.setVisible(False)
+
+    def lengthsEnabled(self, ownSize):
+        for field in (self.maxLen, self.curveLen, self.pointLen):
+            field.setEnabled(not ownSize)
 
     def leaveEvent(self, event):
         print("Leave Event")
@@ -2816,10 +2902,11 @@ class AddMinTessellateTask:
 
 
 class AddTessellateTask:
-    def __init__(self, Obj):
-        self.obj = Obj
+    def __init__(self, objs):
+        self.objs = objs
+        self.obj = objs[0]          # the one being meshed
         self.tess = None
-        self.form = AddTessellateWidget(Obj, "Gmsh")
+        self.form = AddTessellateWidget(objs, "Gmsh")
         self.form.buttonMesh.clicked.connect(self.actionMesh)
         # self.form.buttonload.clicked.connect(self.loadelement)
         # self.form.buttonsave.clicked.connect(self.saveelement)
@@ -2847,10 +2934,11 @@ class AddTessellateTask:
         print("Object Type " + self.obj.TypeId)
         if hasattr(self.obj, "Proxy"):
             print("Proxy")
-            print(self.obj.Proxy.Type)
+            kind = getattr(self.obj.Proxy, "Type", "")
+            print(kind)
             if (
-                self.obj.Proxy.Type == "GDMLGmshTessellated"
-                or self.obj.Proxy.Type == "GDMLTessellated"):
+                kind == "GDMLGmshTessellated"
+                or kind == "GDMLTessellated"):
                 self.tess = self.obj.Proxy
                 self.obj.Proxy.updateParams(vertex, facets, False)
         # print(dir(self.form))
@@ -2868,8 +2956,8 @@ class AddTessellateTask:
                     self.tess.Proxy.updateParams(vertex, facets, False)
                 else:
                     self.tess.updateParams(vertex, facets, False)
-        self.form.Vertex.value.setText(str(len(vertex)))
-        self.form.Facets.value.setText(str(len(facets)))
+        self.counts[0] += len(vertex)
+        self.counts[1] += len(facets)
 
         if FreeCAD.GuiUp:
             if self.operationType in [1, 2]:
@@ -2882,6 +2970,8 @@ class AddTessellateTask:
                     # Re-set DisplayMode *after* createGeometry so it fires
                     # on the (possibly reinstalled) VP.
                     self.tess.ViewObject.DisplayMode = "Flat Lines"
+                    # hiding a boolean hides it too
+                    self.tess.ViewObject.Visibility = True
                     self.tess.purgeTouched()
             else:
                 print("Recompute : " + self.obj.Name)
@@ -2891,12 +2981,48 @@ class AddTessellateTask:
                     self.obj.Proxy.createGeometry(self.obj)
                     self.obj.purgeTouched()
                 self.obj.ViewObject.Visibility = True
-            FreeCADGui.SendMsgToActiveView("ViewFit")
-            FreeCADGui.updateGui()
 
     def actionMesh(self):
+        """Mesh each object.  One that fails does not stop the others."""
+        from .GmshUtils import initialize
+
+        if not initialize():
+            return
+        self.counts = [0, 0]        # points and facets of all
+        made, failed = [], []
+        progress = FreeCAD.Base.ProgressIndicator()
+        progress.start("Gmsh Tessellate", len(self.objs))
+        try:
+            for self.obj in self.objs:
+                self.tess = None
+                try:
+                    new = self.meshOne()
+                except Exception as e:      # Gmsh raises a plain Exception
+                    failed.append(f"{self.obj.Label}: {e}")
+                else:
+                    if new:
+                        made.append(self.tess)
+                progress.next()
+        finally:
+            progress.stop()
+        self.form.Vertex.value.setText(str(self.counts[0]))
+        self.form.Facets.value.setText(str(self.counts[1]))
+        self.form.meshInfoGroup.setVisible(True)
+        if made and FreeCAD.GuiUp:
+            FreeCADGui.Selection.clearSelection()
+            for tess in made:
+                FreeCADGui.Selection.addSelection(tess)
+        FreeCADGui.SendMsgToActiveView("ViewFit")
+        FreeCADGui.updateGui()
+        if failed:
+            text = "Not tessellated:\n" + "\n".join(failed)
+            FreeCAD.Console.PrintError(text + "\n")
+            QtGui.QMessageBox.warning(None, "Gmsh Tessellate", text)
+
+    def meshOne(self):
+        """Mesh self.obj.  True if its tessellation is new, False if it was
+        there and has been updated."""
         from .GmshUtils import (
-            initialize,
             meshObject,
             getVertex,
             getFacets,
@@ -2907,8 +3033,6 @@ class AddTessellateTask:
         from .GDMLObjects import GDMLGmshTessellated, GDMLTriangular
 
         print("Action Gmsh : " + self.obj.Name)
-        if not initialize():
-            return
         typeDict = {'Triangular': 6, 'Quadrangular': 8}
         print("Object " + self.obj.Label)
         self.operationType = 1
@@ -2922,9 +3046,12 @@ class AddTessellateTask:
         # are Part::Feature objects with no Proxy).
         mshType = self.form.meshType.currentText()
         mshTy = typeDict[mshType]
-        mshML = self.form.maxLen.value.text()
-        mshCL = self.form.curveLen.value.text()
-        mshPL = self.form.pointLen.value.text()
+        if self.form.ownSize.isChecked():
+            _type, mshML, mshCL, mshPL = gmshDefaults(self.obj)
+        else:
+            mshML = self.form.maxLen.value.text()
+            mshCL = self.form.curveLen.value.text()
+            mshPL = self.form.pointLen.value.text()
 
         if hasattr(self.obj, "Proxy"):
             print(f"Has proxy {self.obj.Proxy}")
@@ -2944,6 +3071,8 @@ class AddTessellateTask:
             print("get facets and vertex")
             self.facets = getFacets()
             self.vertex = getVertex()
+            if not self.facets:
+                raise RuntimeError("Gmsh made no facets")
             if getattr(obj2Mesh, "tessellated", None) is None:
                 #name = "GDMLTessellate_" + self.obj.Name
                 name = "GDMLTessellate_" + self.obj.Label
@@ -2965,8 +3094,6 @@ class AddTessellateTask:
                     GDMLGmshTessellated( self.tess, self.obj,
                          getMeshLen(self.obj), self.vertex, self.facets,
                         "mm", getObjectMaterial(self.obj))
-                    # Make Mesh Info Visible
-                    self.form.meshInfoGroup.setVisible(True)
                     # Indicate that Object has been Tessellated
                     if not hasattr(self.obj, "tessellated"):
                         self.obj.addProperty("App::PropertyLinkGlobal","tessellated","Base")
@@ -2987,10 +3114,8 @@ class AddTessellateTask:
                  float(mshPL)))
             if getattr(self.obj, "tetrahedra", None) is not None:
                 exportOnly(self.obj, self.obj.tessellated)
-            if self.operationType == 1:
-                if FreeCAD.GuiUp and self.tess is not None:
-                    FreeCADGui.Selection.clearSelection()
-                    FreeCADGui.Selection.addSelection(self.tess)
+            return self.operationType == 1
+        raise RuntimeError("Gmsh could not mesh it")
 
 
     def leaveEvent(self, event):
@@ -3133,42 +3258,21 @@ class TessGmshMinFeature(GmshMinDisabled):
 
 
 class TessellateGmshFeature:
+    """Mesh the selected objects, and the solids in selected volumes and
+    groups, with one panel for all of them."""
+
     def Activated(self):
-
-        from .GmshUtils import (
-            initialize,
-            meshObject,
-            getVertex,
-            getFacets,
-            getMeshLen,
-            printMeshInfo,
-            printMyInfo,
-        )
-
-        from .GDMLObjects import (
-            GDMLGmshTessellated,
-            GDMLTriangular,
-            ViewProvider,
-            ViewProviderExtension,
-        )
-
-        print("Action Gmsh Activated")
-        for obj in FreeCADGui.Selection.getSelection():
-            # if len(obj.InList) == 0: # allowed only for for top level objects
-            print("Action Gmsh Tessellate")
-            # print(dir(obj))
-            print(obj.Name)
-            obj = gmshOriginal(obj)
-            if obj is None:
-                return
-            if hasattr(obj, "Shape") and obj.TypeId != "App::Part":
-                if FreeCADGui.Control.activeDialog() is False:
-                    print("Build panel for TO BE Gmeshed")
-                    panel = AddTessellateTask(obj)
-                    FreeCADGui.Control.showDialog(panel)
-                else:
-                    print("Already an Active Task")
+        objs = solidsToMesh(FreeCADGui.Selection.getSelection())
+        if not objs:
+            FreeCAD.Console.PrintWarning(
+                "Gmsh Tessellate: there is nothing to mesh in the "
+                "selection\n")
             return
+        if FreeCADGui.Control.activeDialog():
+            FreeCAD.Console.PrintWarning(
+                "Gmsh Tessellate: close the open task panel first\n")
+            return
+        FreeCADGui.Control.showDialog(AddTessellateTask(objs))
 
     def IsActive(self):
         if FreeCAD.ActiveDocument is None:
@@ -3182,8 +3286,10 @@ class TessellateGmshFeature:
             "MenuText": QtCore.QT_TRANSLATE_NOOP(
                 "GDML_TessGroup", "Gmsh & Tessellate"
             ),
-            "Tessellate_Gmsh": QtCore.QT_TRANSLATE_NOOP(
-                "GDML_TessGroup", "Mesh & Tessellate Selected Planar Object"
+            "ToolTip": QtCore.QT_TRANSLATE_NOOP(
+                "GDML_TessGroup",
+                "Tessellate the selected objects, or the solids in the "
+                "selected volume or group, with Gmsh"
             ),
         }
 

@@ -3,7 +3,7 @@
   <name>GDML workbench</name>
   <description>An external workbench for creating GDML models for Geant4 and Root</description>
   <version>2.2.23</version>
-  <date>2026-12-30</date>
+  <date>2026-12-31</date>
   <maintainer email="keithsloan52@icloud.com">Keith Sloan</maintainer>
   <license file="LICENSE">LGPL-2.1</license>
   <url type="repository" branch="Main">https://github.com/KeithSloan/GDML</url>
