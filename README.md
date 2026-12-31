@@ -203,6 +203,8 @@ Creates a tetrahedral mesh of a shape using Gmsh and exports it as a GDML Assemb
 
 **Mesh** can be pressed again with other values: the tetrahedra are replaced. The panel shows how many there are and how far their volume is from the original. Keep the number low, as each tetrahedron is a volume in Geant4; above 5000 the command asks first.
 
+As with Gmsh Tessellate, select one object, several, or a volume or group for all the solids in it. With several, each gets an element size to suit it, unless **Size to suit each object** is unticked, and the 5000 are for all together.
+
 Documents with a tetrahedral mesh have to be exported again with 2.2.23 or later: Geant4 could not read the GDML files written before.
 
 ### Mesh Size

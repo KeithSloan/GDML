@@ -217,16 +217,19 @@ def solidsToMesh(selection):
                             if getattr(x, "tessellated", None) == obj), None)
             elif kind == "GDMLTetrahedron" or (
                     getattr(obj, "exportFlag", True) is False
-                    and getattr(obj, "tessellated", None) is None):
+                    and getattr(obj, "tessellated", None) is None
+                    and madeTetrahedra(obj) is None):
                 continue
             add(obj)
 
     for obj in selection:
+        kind = getattr(getattr(obj, "Proxy", None), "Type", "")
         if isGroup(obj):
             inside(obj)
-        elif getattr(getattr(obj, "Proxy", None), "Type",
-                     "") == "GDMLGmshTessellated":
+        elif kind == "GDMLGmshTessellated":
             add(gmshOriginal(obj))
+        elif kind == "GDMLTetrahedron":
+            add(tetraOriginal(obj))
         elif getattr(getattr(obj, "Shape", None), "Faces", []):
             add(obj)
         else:
@@ -3604,7 +3607,8 @@ class Tess2MeshFeature:
 
 
 def tetraOriginal(tetra):
-    """The solid that tetrahedra were made from, or None."""
+    """The solid that tetrahedra were made from. None, with a message, if
+    that has been deleted."""
     for obj in tetra.InList:
         if getattr(obj, "tetrahedra", None) == tetra:
             return obj
@@ -3614,6 +3618,10 @@ def tetraOriginal(tetra):
         obj = tetra.Document.getObject(name) if name else None
         if obj is not None and madeTetrahedra(obj) == tetra:
             return obj
+    text = (f"{tetra.Label} cannot be meshed again: the object it was made "
+            f"from is no longer in the document.")
+    FreeCAD.Console.PrintWarning(text + "\n")
+    QtGui.QMessageBox.warning(None, "Gmsh", text)
     return None
 
 
@@ -3623,7 +3631,8 @@ def madeTetrahedra(obj):
         return obj.tetrahedra
     for other in obj.Document.Objects:
         if (other.Name.startswith("GDMLTetrahedron_" + obj.Name)
-                and getattr(other.Proxy, "Type", "") == "GDMLTetrahedron"
+                and getattr(getattr(other, "Proxy", None), "Type",
+                            "") == "GDMLTetrahedron"
                 and set(other.InList) & set(obj.InList)):
             return other
     return None
@@ -3644,19 +3653,19 @@ def exportOnly(obj, mesh):
 
 
 class AddTetrahedronWidget(QtGui.QWidget):
-    def __init__(self, obj):
-        from .GmshUtils import TETRA_SEGMENTS, tetraMeshSize
+    def __init__(self, objs):
+        from .GmshUtils import TETRA_SEGMENTS
 
         super().__init__()
         self.setWindowTitle(translate("GDML", "Tetrahedra with Gmsh"))
+        obj = objs[0]
         made = madeTetrahedra(obj)
         box = obj.Shape.BoundBox
         self.size = QtGui.QDoubleSpinBox()
         self.size.setDecimals(4)
         self.size.setRange(0.0001, 1e7)
         self.size.setSuffix(" mm")
-        size = getattr(made, "meshSize", None)
-        self.size.setValue(size.Value if size else tetraMeshSize(obj))
+        self.size.setValue(self.sizeFor(obj))
         self.size.setToolTip(translate(
             "GDML", "Largest size of an element. "
             "The default is a quarter of the longest side"))
@@ -3671,16 +3680,47 @@ class AddTetrahedronWidget(QtGui.QWidget):
         self.info = QtGui.QLabel()
         self.info.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.buttonMesh = QtGui.QPushButton(translate("GDML", "Mesh"))
+        # With several objects: whether each has its own size
+        self.ownSize = QtGui.QCheckBox(
+            translate("GDML", "Size to suit each object"))
+        self.ownSize.setToolTip(translate(
+            "GDML", "Untick it to use the element size above for all"))
         layout = QtGui.QFormLayout(self)
-        layout.addRow(QtGui.QLabel(
-            f"{obj.Label}: {box.XLength:.4g} x {box.YLength:.4g} x "
-            f"{box.ZLength:.4g} mm"))
+        if len(objs) > 1:
+            names = [o.Label for o in objs]
+            title = QtGui.QLabel(
+                f"{len(objs)} objects: " + ", ".join(names[:5])
+                + (", ..." if len(names) > 5 else ""))
+            title.setWordWrap(True)
+            title.setToolTip("\n".join(names))
+            self.ownSize.toggled.connect(self.size.setDisabled)
+            self.ownSize.setChecked(True)
+        else:
+            title = QtGui.QLabel(
+                f"{obj.Label}: {box.XLength:.4g} x {box.YLength:.4g} x "
+                f"{box.ZLength:.4g} mm")
+        layout.addRow(title)
         layout.addRow(translate("GDML", "Element size"), self.size)
+        if len(objs) > 1:
+            layout.addRow("", self.ownSize)
         layout.addRow(translate("GDML", "Segments per circle"), self.segments)
         layout.addRow(self.buttonMesh)
         layout.addRow(self.info)
-        if made is not None:
+        if made is not None and len(objs) == 1:
             self.showSize(made)
+
+    @staticmethod
+    def sizeFor(obj):
+        """The element size used last time, or else the default."""
+        from .GmshUtils import tetraMeshSize
+
+        size = getattr(madeTetrahedra(obj), "meshSize", None)
+        return size.Value if size else tetraMeshSize(obj)
+
+    def elementSize(self, obj):
+        if self.ownSize.isChecked():
+            return self.sizeFor(obj)
+        return self.size.value()
 
     def showSize(self, tetra):
         from .GDMLMeshSize import meshSize, percent
@@ -3698,9 +3738,9 @@ class AddTetrahedronWidget(QtGui.QWidget):
 class AddTetrahedronTask:
     MANY = 5000         # ask first: slow in FreeCAD and in Geant4
 
-    def __init__(self, obj):
-        self.obj = obj
-        self.form = AddTetrahedronWidget(obj)
+    def __init__(self, objs):
+        self.objs = objs
+        self.form = AddTetrahedronWidget(objs)
         self.form.buttonMesh.clicked.connect(self.actionMesh)
 
     def getStandardButtons(self):
@@ -3729,39 +3769,59 @@ class AddTetrahedronTask:
             QtGui.QMessageBox.No) != QtGui.QMessageBox.Yes
 
     def actionMesh(self):
+        """Mesh all, ask if there are very many, then make the objects.
+        One that fails does not stop the others."""
         from .GmshUtils import initialize, meshTetrahedra
 
         if not initialize():
             return
-        size, segments = self.form.size.value(), self.form.segments.value()
+        segments = self.form.segments.value()
+        meshes, failed = [], []
+        progress = FreeCAD.Base.ProgressIndicator()
+        progress.start("Tetrahedra", len(self.objs))
         try:
-            tetra = meshTetrahedra(self.obj, size, segments)
-        except Exception as e:      # Gmsh raises a plain Exception
-            FreeCAD.Console.PrintError(f"Gmsh: {e}\n")
-            tetra = None
-        if not tetra:
-            self.form.info.setText(translate(
-                "GDML", "Gmsh made no tetrahedra: see the Report View"))
+            for obj in self.objs:
+                size = self.form.elementSize(obj)
+                try:
+                    tetra = meshTetrahedra(obj, size, segments)
+                except Exception as e:      # Gmsh raises a plain Exception
+                    failed.append(f"{obj.Label}: {e}")
+                else:
+                    if tetra:
+                        meshes.append((obj, tetra, size))
+                    else:
+                        failed.append(f"{obj.Label}: Gmsh made no tetrahedra")
+                progress.next()
+        finally:
+            progress.stop()
+        total = sum(len(tetra) for _obj, tetra, _size in meshes)
+        if self.tooMany(total):
+            self.form.info.setText(f"Not made: {total} tetrahedra")
             return
-        if self.tooMany(len(tetra)):
-            self.form.info.setText(f"Not made: {len(tetra)} tetrahedra")
-            return
-        made = self.makeObject(tetra)
-        setGmshParms(
-            made,
-            ("App::PropertyLength", "meshSize", "Element size", size),
-            ("App::PropertyInteger", "meshSegments", "Segments per circle",
-             segments))
-        exportOnly(self.obj, made)
-        self.obj.Document.recompute()
-        self.form.showSize(made)
+        for obj, tetra, size in meshes:
+            made = self.makeObject(obj, tetra)
+            setGmshParms(
+                made,
+                ("App::PropertyLength", "meshSize", "Element size", size),
+                ("App::PropertyInteger", "meshSegments",
+                 "Segments per circle", segments))
+            exportOnly(obj, made)
+        if len(meshes) == 1:
+            self.form.showSize(made)
+        else:
+            self.form.info.setText(
+                f"{total} tetrahedra in {len(meshes)} objects")
+        self.objs[0].Document.recompute()
         FreeCADGui.SendMsgToActiveView("ViewFit")
+        if failed:
+            text = "Not cut into tetrahedra:\n" + "\n".join(failed)
+            FreeCAD.Console.PrintError(text + "\n")
+            QtGui.QMessageBox.warning(None, "Tetrahedron", text)
 
-    def makeObject(self, tetra):
+    def makeObject(self, obj, tetra):
         """Put the tetrahedra in the object made before, or in a new one."""
         from .GDMLObjects import GDMLTetrahedron, ViewProvider
 
-        obj = self.obj
         made = madeTetrahedra(obj)
         if made is not None:
             made.Proxy.setTetra(made, tetra)
@@ -3783,33 +3843,32 @@ class AddTetrahedronTask:
 
 
 class TetrahedronFeature:
-    def Activated(self):
-        for obj in FreeCADGui.Selection.getSelection()[:1]:
-            if getattr(getattr(obj, "Proxy", None), "Type",
-                       "") == "GDMLTetrahedron":
-                label, obj = obj.Label, tetraOriginal(obj)
-                if obj is None:
-                    self.say(f"{label} cannot be meshed again: the object it "
-                             f"was made from is no longer in the document.")
-                    return
-            obj = gmshOriginal(obj)
-            if obj is None:
-                return
-            if (obj.TypeId == "App::Part"
-                    or not getattr(getattr(obj, "Shape", None), "Solids", [])):
-                self.say(f"{obj.Label} is not a solid. Select a solid to cut "
-                         f"into tetrahedra, not the volume that holds it.")
-                return
-            if FreeCADGui.Control.activeDialog():
-                FreeCAD.Console.PrintWarning(
-                    "Tetrahedron: close the open task panel first\n")
-                return
-            FreeCADGui.Control.showDialog(AddTetrahedronTask(obj))
+    """Cut the selected solids, and those in selected volumes and groups,
+    into tetrahedra, with one panel for all of them."""
 
-    @staticmethod
-    def say(text):
-        FreeCAD.Console.PrintWarning(text + "\n")
-        QtGui.QMessageBox.warning(None, "Tetrahedron", text)
+    def Activated(self):
+        found = solidsToMesh(FreeCADGui.Selection.getSelection())
+        objs = [obj for obj in found if obj.Shape.Solids]
+        for obj in found:
+            if obj not in objs:
+                FreeCAD.Console.PrintWarning(
+                    f"{obj.Label} is not cut into tetrahedra: it is not a "
+                    f"solid\n")
+        if not objs:
+            if found:
+                QtGui.QMessageBox.warning(
+                    None, "Tetrahedron",
+                    "Select a solid: " + ", ".join(o.Label for o in found)
+                    + " is not one.")
+            else:
+                FreeCAD.Console.PrintWarning(
+                    "Tetrahedron: there is no solid in the selection\n")
+            return
+        if FreeCADGui.Control.activeDialog():
+            FreeCAD.Console.PrintWarning(
+                "Tetrahedron: close the open task panel first\n")
+            return
+        FreeCADGui.Control.showDialog(AddTetrahedronTask(objs))
 
     def IsActive(self):
         if FreeCAD.ActiveDocument is None:
@@ -3824,7 +3883,9 @@ class TetrahedronFeature:
                 "GDML_TessGroup", "Tetrahedron"
             ),
             "ToolTip": QtCore.QT_TRANSLATE_NOOP(
-                "GDML_TessGroup", "Cut a solid into tetrahedra with Gmsh"
+                "GDML_TessGroup",
+                "Cut the selected solids, or those in the selected volume or "
+                "group, into tetrahedra with Gmsh"
             ),
         }
 
