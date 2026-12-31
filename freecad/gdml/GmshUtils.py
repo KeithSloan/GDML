@@ -258,7 +258,8 @@ def initialize():
     check_python_version_match()
     print(f"[GmshUtils] FreeCAD Python {_py_version} — Gmsh API {gmsh.GMSH_API_VERSION}")
     try:
-        gmsh.initialize()
+        if not gmsh.isInitialized():    # it stays so until FreeCAD is closed
+            gmsh.initialize()
     except Exception as e:
         _reportGmshProblem(
             f"Gmsh initialize failed: {e}\n\n"
@@ -454,7 +455,8 @@ def minMeshObject(obj, sd, ad):
                AngularDeflection = math.radians(ad), Relative=False)
         mesh.write(tmpFile)
         #mesh.write("/tmp/meshFile.stl")
-        gmsh.initialize()
+        if not gmsh.isInitialized():
+            gmsh.initialize()
         #gmsh.open(tmpFile)
         #setMinMeshParms(lm, lc, lp)
         #gmsh.model.mesh.importStl()

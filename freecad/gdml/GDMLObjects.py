@@ -6097,6 +6097,8 @@ class ViewProviderGmshTessellated(ViewProvider):
                                 float(mul * v.y if hasattr(v, 'y') else (mul * v)[1]),
                                 float(mul * v.z if hasattr(v, 'z') else (mul * v)[2]))
                    for v in vertex]
+            # setNum: setValues keeps what is left of a larger mesh before
+            self._coords.point.setNum(len(pts))
             self._coords.point.setValues(0, len(pts), pts)
             n_pts = self._coords.point.getNum()
             # Convert every index to Python int — numpy int32 can silently
@@ -6106,6 +6108,7 @@ class ViewProviderGmshTessellated(ViewProvider):
                 for idx in f:
                     indices.append(int(idx))
                 indices.append(-1)   # Coin3D face terminator
+            self._face_set.coordIndex.setNum(len(indices))
             self._face_set.coordIndex.setValues(0, len(indices), indices)
             n_idx = self._face_set.coordIndex.getNum()
             print(f"[GDML] Tessellation: {len(pts)} verts → Coin3D has {n_pts},"
