@@ -184,8 +184,6 @@ class GDML_Workbench(FreeCADGui.Workbench):
             "AnalyseShapeCommand",
             "TessellateCommand",
             "TessellateGmshCommand",
-            "TessGmshMinCommand",      # these two are shown greyed out:
-            "TessGmshMinQuadCommand",  # see GmshMinDisabled
             "DecimateCommand",
             "Mesh_FromPartShape",
             "Mesh_Evaluation",
@@ -245,7 +243,6 @@ class GDML_Workbench(FreeCADGui.Workbench):
             "AnalyseShapeCommand",
             "TessellateCommand",
             "TessellateGmshCommand",
-            "TessGmshMinCommand",
             "DecimateCommand",
             "Mesh_FromPartShape",
             "Mesh_Evaluation",

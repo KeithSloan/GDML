@@ -389,6 +389,7 @@ Run B (all files in one session) was not repeated for this release.
 | Tess2Mesh | works on facets with four corners and on Gmsh tessellations |
 | Gmsh Tessellate | works on several objects, and on a selected volume or group (issue 185); small round parts keep their shape (a 6 mm pin lost 15 % of its volume with the default lengths); the tessellation of a boolean is shown |
 | Tetrahedron | the GDML file can be read by Geant4; the tetrahedra are saved with the document; a panel for the mesh size, with a coarser default; meshing again replaces them; works on several objects, and on a volume or group |
+| Gmsh Min, Gmsh Min Quad | dropped from the menu and the toolbar; documents made with them still open, mesh again and export |
 | Mesh Size | new: number of elements, edge lengths and volume of a mesh |
 | Add Compound | finds the solids, each in its place, with the density of its material |
 | Mesh 2 Tess Group | no empty Recombine entry |
@@ -402,11 +403,11 @@ Linux x86_64, FreeCAD 26.3.0 (conda-forge), Geant4 11.5.0 (conda-forge):
 | Tetrahedra in Geant4 | a 30 x 20 x 10 mm block: 1310 tetrahedra, no overlaps, 6000 mm³, in the right place; test files `Tetrahedra-block` (18) and `Tetrahedra-block_with_hole` (77): MATCH |
 | Tetrahedra at the default size | block 30 x 20 x 10 mm: 150; plate 100 x 60 x 5 mm with 15 holes: 4212 (about 38000 with the size used before); same volume in Geant4 as in FreeCAD, 35088.8 mm³ for the two |
 
-macOS arm64, FreeCAD 26.3.0, before Gmsh Tessellate and Tetrahedron took several objects, which does not touch the export:
+macOS arm64, FreeCAD 26.3.0. The full runs are from before Gmsh Tessellate and Tetrahedron took several objects, which does not touch the export:
 
 | run | result |
 |---|---|
-| Menu commands | 100 tests, all `OK` |
+| Menu commands (31 December, with several objects) | 106 tests, all `OK` |
 | A. fresh FreeCAD per file (`gdml-2.2.23`) | 106 files: 104 `OK`, 2 `OK_WITH_WARNINGS`, as with 2.2.22 |
 | A with every shape rebuilt (`gdml-2.2.23-rebuild`, `AT_REBUILD=1`) | the same |
 | Geant4, both runs | 86 `MATCH`, Sweep `DIFF` (1.06 %, as before), EmptyWorld `EMPTY` |

@@ -181,9 +181,9 @@ The Parallelograms option was removed in 2.2.21 because it could crash Gmsh, and
 
 A new **GmshTessellated** object is created next to the source object in the document tree. On export, **only the GmshTessellated object is written to GDML** — the source object is suppressed (its `exportFlag` property is set to `False`). Running the command again, on either of them, updates the existing tessellation in place.
 
-### Gmsh Min Tessellate (disabled)
+### Gmsh Min Tessellate (dropped)
 
-An experiment: join triangles into quads, so that Geant4 has fewer facets and runs faster. It does not work out. Geant4 is slower with quads (4 to 58 times in our benchmark), and it refuses quads that are not exactly flat, which gave wrong volumes for turned objects. The two commands (Gmsh Min and Gmsh Min Quad) are still shown, but greyed out. Use **Tessellate** or **Tessellate with Gmsh**.
+An experiment: join triangles into quads, so that Geant4 has fewer facets and runs faster. It does not work out. Geant4 is slower with quads (4 to 58 times in our benchmark), and it refuses quads that are not exactly flat, which gave wrong volumes for turned objects. The two commands (Gmsh Min and Gmsh Min Quad) were dropped in 2.2.23. Use **Tessellate** or **Tessellate with Gmsh**.
 
 Documents with objects made by them still open. **Export them again:** quads made by Gmsh are now written as triangles, which puts the GDML file right.
 

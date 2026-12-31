@@ -3196,8 +3196,8 @@ class TessellateFeature:
 
 
 class GmshMinDisabled:
-    """Gmsh Min and Gmsh Min Quad are shown greyed out. They make fewer
-    facets, but Geant4 is slower with quads, not faster, and gets the volume
+    """Gmsh Min and Gmsh Min Quad are no longer commands: they are not
+    registered, and not in the menu or the toolbar. They make fewer facets, but Geant4 is slower with quads, not faster, and gets the volume
     wrong if they are not flat: see benchmark/BENCHMARK.md.  The code stays
     for reference and for the command tests."""
 
@@ -4752,8 +4752,6 @@ class TessGmshMinQuadFeature(GmshMinDisabled):
 
 FreeCADGui.addCommand("TessellateCommand", TessellateFeature())
 FreeCADGui.addCommand("TessellateGmshCommand", TessellateGmshFeature())
-FreeCADGui.addCommand("TessGmshMinCommand", TessGmshMinFeature())
-FreeCADGui.addCommand("TessGmshMinQuadCommand", TessGmshMinQuadFeature())
 FreeCADGui.addCommand("DecimateCommand", DecimateFeature())
 FreeCADGui.addCommand("Mesh2TessGroupCommand", Mesh2TessGroup())
 #FreeCADGui.addCommand("RecombineCommand", RecombineFeature())

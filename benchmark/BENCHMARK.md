@@ -14,8 +14,8 @@ triangles.
   refuses it. Quads of a turned object were not, because of rounding, and
   Geant4 then got the solid wrong. A turned cube came out 58 % too small.
 
-**What was done:** Gmsh Min and Gmsh Min Quad are greyed out in the menu and
-the toolbar. Objects made with them still open, and every quad of a Gmsh
+**What was done:** Gmsh Min and Gmsh Min Quad were greyed out in 2.2.22 and
+dropped from the menu and the toolbar in 2.2.23. Objects made with them still open, and every quad of a Gmsh
 tessellation is now exported as two triangles, so exporting an old document
 again gives a right GDML file. GDML files exported before that still hold the
 quads: export them again.

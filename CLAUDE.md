@@ -91,7 +91,7 @@ Documents saved before May 2026 may have reactor isotopes/elements directly in t
 ## Gmsh Tessellation
 
 - **Gmsh Tessellate** — full Gmsh panel; user controls mesh type and characteristic lengths, iterative re-meshing before commit.
-- **Gmsh Min Tessellate** and **Gmsh Min Quad** — disabled: shown greyed out (`GmshMinDisabled.IsActive()` is False). The code stays for reference and for the command tests. Fewer facets made Geant4 slower, not faster, and quads that are not flat gave wrong volumes: `benchmark/BENCHMARK.md`.
+- **Gmsh Min Tessellate** and **Gmsh Min Quad** — dropped in 2.2.23: not registered, not in the menu or toolbar. The code stays for reference and for the command tests. Fewer facets made Geant4 slower, not faster, and quads that are not flat gave wrong volumes: `benchmark/BENCHMARK.md`.
 
 **Never write quads made by Gmsh to GDML:** `GDMLTessellatedExporter._addFacet()` splits them. Geant4 refuses a quad that is not flat to 1e-11 mm and is slower with quads. Quads from an imported GDML file are kept as they are.
 
