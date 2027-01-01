@@ -37,7 +37,15 @@ From GDML 2.2.18 each release is also exported twice in one FreeCAD session
 (the second export must give the same bytes) and with `freecadcmd`, without
 the GUI (the result must match the GUI export). The three runs are listed in
 the test repo's
-[`autotest/CHECKLISTS.md`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/blob/main/autotest/CHECKLISTS.md).
+[`autotest/CHECKLISTS.md`](https://github.com/KeithSloan/FreeCAD_GDML_Test_Collection/blob/test_FC_26.3/autotest/CHECKLISTS.md).
+
+**Rule:** a change that involves the export, or a new or changed test file, is
+merged or pushed only after all three have passed. One command does them and
+ends with `PASS` or `FAIL`:
+
+```sh
+AT_GEANT4=1 autotest/run_export_check.sh fc-26.3 <id>
+```
 
 ### Geant4
 
@@ -463,7 +471,9 @@ Overlaps in the STEP files of the test repo, in mm, by Geant4 11.5 (`CheckOverla
 
 | check (Linux, FreeCAD 26.3) | result |
 |---|---|
-| Menu commands | 123 tests, all `OK` |
+| Menu commands | 123 tests, all `OK`; on macOS too |
+| Export check (`run_export_check.sh`) | `PASS`: 106 files with a fresh FreeCAD each, and all in one FreeCAD; 88 without the GUI; all exports the same, byte for byte |
+| Geant4 | 88 of 88 load; 87 the same as FreeCAD, `Sweep` differs as before (1.06 %) |
 
 The exporter is unchanged.
 

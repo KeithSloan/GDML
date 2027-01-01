@@ -134,6 +134,14 @@ Every GDMLObject has an `exportFlag` boolean property. When `False` the object (
   (`autotest/`), including the Geant4 centre-of-mass comparison. See
   `TESTING.md` for how to run it and the current results. Test a fix on the
   affected files first (`AT_ONLY`), then a full run.
+- **Rule: the export check.** Before a change that involves the export
+  (`exportGDML.py`, `GDMLObjects.py`, `GDMLShared.py` or anything else the
+  export calls; if in doubt, it counts), or new or changed test files, is
+  merged or pushed, run `AT_GEANT4=1 autotest/run_export_check.sh <fc> <id>` in
+  the test repo. It exports every test file in three ways: a fresh FreeCAD for
+  each file, all in one FreeCAD, and `freecadcmd` without the GUI, and compares
+  the files. It must end with `PASS`. Report the result; if a part could not be
+  run, say which.
 - Fixes go on a branch, not directly on `Main`.
 
 ---
