@@ -143,6 +143,8 @@ Every GDMLObject has an `exportFlag` boolean property. When `False` the object (
   the files. It must end with `PASS`. Report the result; if a part could not be
   run, say which.
 - Fixes go on a branch, not directly on `Main`.
+- Commits made by an AI assistant for Keith name him as the author, and the
+  assistant in a `Co-authored-by:` line, so that GitHub credits both.
 
 ---
 

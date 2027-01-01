@@ -572,6 +572,8 @@ If this workbench contributed to published research, please cite it:
 
 **Contributors:** Louis Helary · Emmanuel Delage · Ami Hashemi · Wouter Deconnink · Hilden Timo · Atanu Quant · Masaki Morita
 
+**Joint work of Keith Sloan and Claude:** from 25 November 2026 changes were made together with Claude, Anthropic's AI assistant. Keith decided what was needed, tested it and released it; Claude wrote most of the code, tests and documentation. Git names only Claude as the author of the 83 commits from `dfc6aaf1` (25 November 2026) to `6a786944` (1 January 2027), versions 2.2.10 to 2.2.26: they are joint work. Later ones name both. To list them: `git log --author="Claude <" 6a786944`.
+
 **FreeCAD forum:** wmayer · Joel_graff · chrisb · DeepSOIC · ickby · edwilliams16 · looooo · easyw-fc · bernd · vocx · sgrogan · onekk (Carlo D) · OpenBrain · Roy_043 · TheMarkster · jeno
 
 **OpenCASCADE forum:** Sergey Slyadnev · **Stack Overflow:** Daniel Haley
