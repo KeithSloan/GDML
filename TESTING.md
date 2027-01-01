@@ -407,10 +407,24 @@ macOS arm64, FreeCAD 26.3.0. The full runs are from before Gmsh Tessellate and T
 
 | run | result |
 |---|---|
-| Menu commands (31 December, with several objects) | 106 tests, all `OK` |
+| Menu commands (31 December, as released) | 107 tests, all `OK` |
 | A. fresh FreeCAD per file (`gdml-2.2.23`) | 106 files: 104 `OK`, 2 `OK_WITH_WARNINGS`, as with 2.2.22 |
 | A with every shape rebuilt (`gdml-2.2.23-rebuild`, `AT_REBUILD=1`) | the same |
 | Geant4, both runs | 86 `MATCH`, Sweep `DIFF` (1.06 %, as before), EmptyWorld `EMPTY` |
+
+## GDML 2.2.24 — Gmsh Tessellate on STEP models, January 2027
+
+Gmsh Tessellate on a STEP model (issue 185, second report): the tessellations
+were put next to the originals, without a volume of their own, so they could
+not be made sensitive detectors. Each now gets a volume `LV-<name>`, as with
+Tessellate, unless the solid has a volume to itself or holds other volumes.
+The command tests now import a real STEP file with an assembly in an assembly.
+The exporter is unchanged.
+
+| check (Linux, FreeCAD 26.3) | result |
+|---|---|
+| Menu commands | 110 tests, all `OK` |
+| The same STEP model by Tessellate and by Gmsh Tessellate | the same volumes, positions and rotations in the GDML files |
 
 ## TODO
 

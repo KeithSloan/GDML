@@ -281,24 +281,57 @@ def replaceInExport(obj):
     obj.exportFlag = False
 
 
+def holderOf(obj):
+    """The volume or group that obj is in, or None."""
+    return next((x for x in obj.InList if isGroup(x)), None)
+
+
 def createPartVol(obj):
+    """A new volume for what replaces obj, next to it: LV-<label>."""
     from .importGDML import addSurfList
 
     # Create Part(GDML Vol) Shared with a number of Features
     LVname = "LV-" + obj.Label
     doc = FreeCAD.ActiveDocument
-    if hasattr(obj, "InList"):
-        if len(obj.InList) > 0:
-            parent = obj.InList[0]
-            vol = parent.newObject("App::Part", LVname)
-        else:
-            vol = doc.addObject("App::Part", LVname)
-        if hasattr(vol, "Material"):
-            print("Hide Material")
-            vol.setEditorMode("Material", 2)
-        addSurfList(doc, vol)
-        return vol
-    return None
+    parent = holderOf(obj)
+    if parent is not None:
+        vol = parent.newObject("App::Part", LVname)
+    else:
+        vol = doc.addObject("App::Part", LVname)
+    if hasattr(vol, "Material"):
+        print("Hide Material")
+        vol.setEditorMode("Material", 2)
+    addSurfList(doc, vol)
+    return vol
+
+
+def hasOwnVolume(obj):
+    """True if the volume that obj is in is that of obj alone, as in a GDML
+    document.  In one from a STEP file a volume holds many solids."""
+    vol = holderOf(obj)
+    if vol is None or vol.TypeId != "App::Part":
+        return False
+    replaced = [x for x in (getattr(obj, "tessellated", None),
+                            getattr(obj, "tetrahedra", None)) if x]
+    daughters = []
+    for other in vol.Group:
+        if other == obj or other in replaced:
+            continue
+        target = getattr(other, "LinkedObject", None) or other
+        if isGroup(target):
+            if any(x in replaced for x in target.Group):
+                return False    # it was given a volume before
+            daughters.append(other)
+        elif (getattr(getattr(other, "Shape", None), "Faces", [])
+                and not any(not isGroup(user) and hasattr(user, "Shape")
+                            for user in other.InList)):
+            return False        # another solid, not just part of a boolean
+    if not daughters or hasattr(getattr(obj, "Proxy", None), "Type"):
+        return True
+    # Is it the solid that holds them, or are they next to each other?
+    return any(obj.Shape.isInside(v.Point, 1e-4, False)
+               for other in daughters
+               for v in Part.getShape(other).Vertexes)
 
 
 def insertPartVol(objPart, LVname, solidName):
@@ -3076,33 +3109,34 @@ class AddTessellateTask:
             self.vertex = getVertex()
             if not self.facets:
                 raise RuntimeError("Gmsh made no facets")
+            ownVolume = hasOwnVolume(self.obj)
+            if not ownVolume:
+                # the new volume gets the placement of the solid
+                place = self.obj.Shape.Placement.inverse()
+                self.vertex = [place.multVec(v) for v in self.vertex]
             if getattr(obj2Mesh, "tessellated", None) is None:
-                #name = "GDMLTessellate_" + self.obj.Name
                 name = "GDMLTessellate_" + self.obj.Label
-                parent = None
-                if hasattr(self.obj, "InList"):
-                    if len(self.obj.InList) > 0:
-                        parent = self.obj.InList[0]
-                        if parent.TypeId != "PartDesign::Body" and \
-                                parent is not None:
-                            self.tess = parent.newObject(
-                                "Part::FeaturePython", name)
-                        else:
-                            self.tess = FreeCAD.ActiveDocument.addObject(
-                                "Part::FeaturePython", name)
-                    else:
-                        # No parent container — add directly to the document
-                        self.tess = FreeCAD.ActiveDocument.addObject(
-                            "Part::FeaturePython", name)
-                    GDMLGmshTessellated( self.tess, self.obj,
-                         getMeshLen(self.obj), self.vertex, self.facets,
-                        "mm", getObjectMaterial(self.obj))
-                    # Indicate that Object has been Tessellated
-                    if not hasattr(self.obj, "tessellated"):
-                        self.obj.addProperty("App::PropertyLinkGlobal","tessellated","Base")
-                    self.obj.tessellated = self.tess
-                    # Suppress original from GDML export — tessellated version replaces it
-                    replaceInExport(self.obj)
+                if ownVolume:
+                    vol = holderOf(self.obj)
+                else:
+                    vol = createPartVol(self.obj)
+                    vol.Placement = self.obj.Shape.Placement
+                self.tess = vol.newObject("Part::FeaturePython", name)
+                GDMLGmshTessellated(
+                    self.tess, self.obj, getMeshLen(self.obj), self.vertex,
+                    self.facets, "mm", getObjectMaterial(self.obj))
+                # Indicate that Object has been Tessellated
+                if not hasattr(self.obj, "tessellated"):
+                    self.obj.addProperty("App::PropertyLinkGlobal","tessellated","Base")
+                self.obj.tessellated = self.tess
+                # Suppress original from GDML export — tessellated version replaces it
+                replaceInExport(self.obj)
+            elif not ownVolume and holderOf(
+                    self.obj.tessellated) == holderOf(self.obj):
+                # made by 2.2.23 or before, which did not give it a volume
+                vol = createPartVol(self.obj)
+                vol.Placement = self.obj.Shape.Placement
+                vol.addObject(self.obj.tessellated)
             print(f"Number of Facets {len(self.facets)}")
             self.processMesh(self.vertex, self.facets)
             print(f"Operation {self.operationType}")
