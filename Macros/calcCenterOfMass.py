@@ -366,7 +366,13 @@ def topologyMoments(points, facets) -> tuple:
 
 
 def isGmshTessellated(obj) -> bool:
-    return getattr(getattr(obj, 'Proxy', None), 'Type', '') == 'GDMLGmshTessellated'
+    """ True for a GDML solid made by Gmsh Tessellate whose facets are in its
+    Proxy.  In older documents they are in its Shape, as for other solids
+    (fillet_Gmshed). """
+    proxy = getattr(obj, 'Proxy', None)
+    return (getattr(proxy, 'Type', '') == 'GDMLGmshTessellated'
+            and bool(getattr(proxy, 'vertex', None))
+            and bool(getattr(proxy, 'facets', None)))
 
 
 def gmshMoments(obj) -> tuple:
