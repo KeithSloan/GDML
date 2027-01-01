@@ -175,7 +175,7 @@ Opens a Gmsh panel. **Gmsh** can be pressed again with other values: the mesh is
 - **Max Length** — the largest edge of a facet, in mm.
 - **Accuracy** — how far facets may be from a curved face: 0.1 mm by default, more for objects larger than half a metre. Take less than the gaps between round parts.
 - **Segments per Circle** — the least number of facets round a circle, for small round parts.
-- **Mesh touching objects together** — with several objects: those that touch get the same facets where they do. Without it the facets of a round part and its hole cut into each other, which Geant4 sees as an overlap. Untick it if that is slow or fails. Select parts that touch at the same time.
+- **Mesh touching objects together** — with several objects, off by default: those that touch get the same facets where they do. They stay separate objects, each with its own volume and material. Without it the facets of a round part and its hole can cut into each other, which Geant4 sees as an overlap; flat faces are no problem. Select the parts that touch at the same time.
 
 The mesh types:
 
@@ -220,7 +220,7 @@ Documents with a tetrahedral mesh have to be exported again with 2.2.23 or later
 
 Geant4 gives wrong results if volumes overlap, or stick out of the volume they are in. This lists those that do, how deep, where, and why: because the model is like that, because a part is there twice, or because of the facets. It checks all volumes in the world, or those selected. Click a line to select the two volumes. Depths below 0.001 mm are not reported, or 0.01 mm where a solid that is not tessellated is round. From Python: `freecad.gdml.GDMLOverlaps.overlapReport(document)`.
 
-If the facets are the cause, mesh those parts together, or with a smaller Accuracy.
+If the facets are the cause, mesh those parts again with **Mesh touching objects together**, or with a smaller Accuracy.
 
 ### Mesh Size
 ![Mesh Size icon](freecad/gdml/Resources/icons/GDML_MeshSize.svg)

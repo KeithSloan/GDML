@@ -2594,9 +2594,9 @@ class AddTessellateWidget(QtGui.QWidget):
             translate("GDML", "Mesh touching objects together"))
         self.together.setToolTip(translate(
             "GDML", "Objects that touch get the same facets where they do, so "
-            "that round faces do not overlap in Geant4. Untick it if that is "
-            "slow or fails: each object is then meshed by itself"))
-        self.together.setChecked(True)
+            "that round faces do not overlap in Geant4. They stay separate "
+            "objects, each with its own volume and material"))
+        self.together.setChecked(False)
         if len(objs) > 1:
             bboxGroup.setVisible(False)
             names = [o.Label for o in objs]
@@ -3972,6 +3972,11 @@ class OverlapsDialog(QtGui.QDialog):
             f"{len(found)} overlaps among {number} solids. Click one to "
             f"select its volumes." if found else
             f"No overlaps among {number} solids")
+        if any(f["cause"] == "made by the facets" for f in found):
+            self.text.setText(
+                self.text.text() + "\nFor those made by the facets: select the "
+                "parts, and use Gmsh Tessellate with Mesh touching objects "
+                "together, or a smaller Accuracy.")
         self.table = QtGui.QTableWidget(len(found), len(HEADINGS))
         self.table.setHorizontalHeaderLabels(HEADINGS)
         self.table.verticalHeader().hide()
