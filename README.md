@@ -170,12 +170,20 @@ Creates a GDML tessellated solid from any FreeCAD shape using FreeCAD's built-in
 ### Tessellate with Gmsh
 ![GDML Tessellate Gmsh icon](freecad/gdml/Resources/icons/GDML_Tessellate_Gmsh.svg)
 
-Opens a Gmsh panel with controls for mesh type (Triangular, Quadrangular) and characteristic lengths. Allows iterative re-meshing before committing.
+Opens a Gmsh panel. **Gmsh** can be pressed again with other values: the mesh is replaced.
+
+- **Max Length** — the largest edge of a facet, in mm.
+- **Accuracy** — how far facets may be from a curved face: 0.1 mm by default, more for objects larger than half a metre. Take less than the gaps between round parts.
+- **Segments per Circle** — the least number of facets round a circle, for small round parts.
+- **Mesh touching objects together** — with several objects: those that touch get the same facets where they do. Without it the facets of a round part and its hole cut into each other, which Geant4 sees as an overlap. Untick it if that is slow or fails. Select parts that touch at the same time.
+
+The mesh types:
+
 
 - **Triangular** — triangles only.
 - **Quadrangular** — mostly quads, with triangles where facets do not pair up. On export each quad is written as two triangles, so for Geant4 there is nothing to gain: use Triangular. Before 2.2.21 this option produced only triangles and could cut across curved faces at coarse settings, so re-mesh curved parts made with it.
 
-Select one object, several, or a volume or group for all the solids in it. With several, one panel meshes them all, and each gets lengths to suit its own size; untick **Lengths to suit the size of each object** to use the same values for all. The tessellations keep the names of the originals. Where a volume holds several solids, as after importing a STEP file, each tessellation gets a volume of its own, `LV-<name>`, which can be given a material or made a sensitive detector. If one object cannot be meshed, the others still are, and a message says which was not.
+Select one object, several, or a volume or group for all the solids in it. With several, one panel meshes them all, and each gets a Max Length to suit its own size; untick **Max Length to suit the size of each object** to use the same for all. The tessellations keep the names of the originals. Where a volume holds several solids, as after importing a STEP file, each tessellation gets a volume of its own, `LV-<name>`, which can be given a material or made a sensitive detector. If one object cannot be meshed, the others still are, and a message says which was not.
 
 The Parallelograms option was removed in 2.2.21 because it could crash Gmsh, and FreeCAD with it.
 
@@ -206,6 +214,13 @@ Creates a tetrahedral mesh of a shape using Gmsh and exports it as a GDML Assemb
 As with Gmsh Tessellate, select one object, several, or a volume or group for all the solids in it. With several, each gets an element size to suit it, unless **Size to suit each object** is unticked, and the 5000 are for all together.
 
 Documents with a tetrahedral mesh have to be exported again with 2.2.23 or later: Geant4 could not read the GDML files written before.
+
+### Check Overlaps
+![Check Overlaps icon](freecad/gdml/Resources/icons/GDML_CheckOverlaps.svg)
+
+Geant4 gives wrong results if volumes overlap, or stick out of the volume they are in. This lists those that do, how deep, where, and why: because the model is like that, because a part is there twice, or because of the facets. It checks all volumes in the world, or those selected. Click a line to select the two volumes. Depths below 0.001 mm are not reported, or 0.01 mm where a solid that is not tessellated is round. From Python: `freecad.gdml.GDMLOverlaps.overlapReport(document)`.
+
+If the facets are the cause, mesh those parts together, or with a smaller Accuracy.
 
 ### Mesh Size
 ![Mesh Size icon](freecad/gdml/Resources/icons/GDML_MeshSize.svg)

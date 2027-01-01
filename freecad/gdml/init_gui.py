@@ -192,6 +192,7 @@ class GDML_Workbench(FreeCADGui.Workbench):
             "Tess2MeshCommand",
             "TetrahedronCommand",
             "MeshSizeCommand",
+            "CheckOverlapsCommand",
             "AddCompound",
         ]
 
@@ -250,6 +251,7 @@ class GDML_Workbench(FreeCADGui.Workbench):
             #"Tess2MeshCommand",
             "TetrahedronCommand",
             "MeshSizeCommand",
+            "CheckOverlapsCommand",
             "AddCompound",
         ]
 

@@ -24,6 +24,7 @@ All Python lives under `freecad/gdml/`.
 | `GDMLCommands.py` | All FreeCAD GUI commands and dialogs (toolbar, menus) |
 | `GmshUtils.py` | Gmsh tessellation helpers (`GmshTessellate`, `GmshMinTessellate`) |
 | `GDMLMeshSize.py` | Size of a mesh (elements, edges, volume against the original) for the **Mesh Size** command and the Tetrahedron panel; `meshReport(objs)` works without the GUI |
+| `GDMLOverlaps.py` | **Check Overlaps**: `checkOverlaps()`, on the facets that are exported; works without the GUI. Which solid holds the others follows `isContainer()` in `exportGDML.py` |
 | `GDMLWorld.py` | Which App::Part is the world (`findWorldVol`), its box, and `resetWorld()`; works without the GUI. Do not take the first App::Part of a document: a STEP file makes the inner ones first |
 | `init_gui.py` | Workbench activation, toolbar/menu registration, `MyObserver` |
 | `GDMLShared.py` | Shared globals (trace, define, printverbose) |
@@ -93,6 +94,8 @@ Documents saved before May 2026 may have reactor isotopes/elements directly in t
 
 - **Gmsh Tessellate** — full Gmsh panel; user controls mesh type and characteristic lengths, iterative re-meshing before commit.
 - **Gmsh Min Tessellate** and **Gmsh Min Quad** — dropped in 2.2.23: not registered, not in the menu or toolbar. The code stays for reference and for the command tests. Fewer facets made Geant4 slower, not faster, and quads that are not flat gave wrong volumes: `benchmark/BENCHMARK.md`.
+
+**Gmsh Tessellate** meshes with `GmshUtils.meshTogether()`: touching solids in one model (`occ.fragment`), edge lengths from the radius of curvature and the accuracy (`_facetSize`), facets turned outward by `_outward()` (the signs of `getBoundary` are not reliable).
 
 **Never write quads made by Gmsh to GDML:** `GDMLTessellatedExporter._addFacet()` splits them. Geant4 refuses a quad that is not flat to 1e-11 mm and is slower with quads. Quads from an imported GDML file are kept as they are.
 

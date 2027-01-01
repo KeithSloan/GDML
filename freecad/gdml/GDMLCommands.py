@@ -236,27 +236,38 @@ def solidsToMesh(selection):
 
 
 def gmshDefaults(obj):
-    """What the Gmsh panel starts with: mesh type, max length, curve length
-    and length from point, those of the last time if there was one."""
-    from .GmshUtils import getMeshLen
+    """What the Gmsh panel starts with: mesh type, max length, segments per
+    circle and accuracy, those of the last time if there was one."""
+    from .GmshUtils import SEGMENTS, defaultAccuracy
 
     box = obj.Shape.BoundBox
-    size = getMeshLen(obj)
     longest = (box.XLength + box.YLength + box.ZLength) / 3
-    # Gmsh takes the curve length as the number of facets round a circle: with
-    # the 3 that a pin of 30 mm would get, it lost 15 % of its volume.
-    # 0 would mean no limit
     values = ["Triangular",
               str(int(longest)) if longest >= 1 else f"{longest:.2g}",
-              str(max(int(size), 12)), str(max(int(size), 1))]
+              str(SEGMENTS), f"{defaultAccuracy(box):g}"]
     tess = getattr(obj, "tessellated", None) or obj
     if hasattr(tess, "meshType"):
         values[0] = str(tess.meshType)
-    for i, name in enumerate(
-            ("meshMaxLen", "meshCurveLen", "meshPointFromLen"), 1):
-        if hasattr(tess, name):
-            values[i] = f"{getattr(tess, name).Value:g}"
+    # up to 2.2.25 the segments were called a curve length
+    for i, *names in ((1, "meshMaxLen"), (2, "meshSegments", "meshCurveLen"),
+                      (3, "meshAccuracy")):
+        for name in names:
+            if hasattr(tess, name):
+                value = getattr(tess, name)
+                values[i] = f"{getattr(value, 'Value', value):g}"
+                break
     return values
+
+
+def globalOf(obj):
+    """The placement of the volume that obj is in, in the document."""
+    place = FreeCAD.Placement()
+    holder = holderOf(obj)
+    while holder is not None:
+        if holder.TypeId == "App::Part":
+            place = holder.Placement * place
+        holder = holderOf(holder)
+    return place
 
 
 def setGmshParms(tess, *parms):
@@ -2576,9 +2587,16 @@ class AddTessellateWidget(QtGui.QWidget):
         # With several objects: their names, and whether each has its own size
         self.objects = QtGui.QLabel()
         self.ownSize = QtGui.QCheckBox(
-            translate("GDML", "Lengths to suit the size of each object"))
+            translate("GDML", "Max Length to suit the size of each object"))
         self.ownSize.setToolTip(translate(
-            "GDML", "Untick it to use the lengths below for all of them"))
+            "GDML", "Untick it to use the Max Length above for all of them"))
+        self.together = QtGui.QCheckBox(
+            translate("GDML", "Mesh touching objects together"))
+        self.together.setToolTip(translate(
+            "GDML", "Objects that touch get the same facets where they do, so "
+            "that round faces do not overlap in Geant4. Untick it if that is "
+            "slow or fails: each object is then meshed by itself"))
+        self.together.setChecked(True)
         if len(objs) > 1:
             bboxGroup.setVisible(False)
             names = [o.Label for o in objs]
@@ -2590,7 +2608,10 @@ class AddTessellateWidget(QtGui.QWidget):
         else:
             self.objects.setVisible(False)
             self.ownSize.setVisible(False)
-        mshType, mshMaxLen, mshCurveLen, mshLenFromPoint = gmshDefaults(Obj)
+            self.together.setVisible(False)
+        mshType, mshMaxLen, segments, accuracy = gmshDefaults(Obj)
+        if len(objs) > 1:       # one accuracy for all: that of the largest
+            accuracy = max((gmshDefaults(o)[3] for o in objs), key=float)
         # Current Mesh Info
         self.meshInfoGroup = QtGui.QGroupBox("Mesh Info")
         meshInfo = QtGui.QHBoxLayout()
@@ -2624,14 +2645,23 @@ class AddTessellateWidget(QtGui.QWidget):
         self.meshType.addItems(["Triangular", "Quadrangular"])
         self.meshType.setCurrentText(mshType)
         self.maxLen = iField("Max Length", 5, mshMaxLen)
-        self.curveLen = iField("Curve Length", 5, mshCurveLen)
-        self.pointLen = iField("Length from Point", 5, mshLenFromPoint)
+        self.maxLen.setToolTip(translate(
+            "GDML", "Largest edge of a facet, in mm"))
+        self.accuracy = iField("Accuracy (mm)", 6, accuracy)
+        self.accuracy.setToolTip(translate(
+            "GDML", "How far facets may be from a curved face, in mm. "
+            "Less than the gaps between round parts, or they can overlap"))
+        self.segments = iField("Segments per Circle", 5, segments)
+        self.segments.setToolTip(translate(
+            "GDML", "Least number of facets round a circle, "
+            "for small round parts"))
         self.meshParmsLayout = QtGui.QGridLayout()
         self.meshParmsLayout.addWidget(self.meshType, 0, 0)
         self.meshParmsLayout.addWidget(self.maxLen, 0, 1)
-        self.meshParmsLayout.addWidget(self.curveLen, 1, 0)
-        self.meshParmsLayout.addWidget(self.pointLen, 1, 1)
+        self.meshParmsLayout.addWidget(self.accuracy, 1, 0)
+        self.meshParmsLayout.addWidget(self.segments, 1, 1)
         self.meshParmsLayout.addWidget(self.ownSize, 2, 0, 1, 2)
+        self.meshParmsLayout.addWidget(self.together, 3, 0, 1, 2)
         self.meshParmsGroup.setLayout(self.meshParmsLayout)
         self.ownSize.toggled.connect(self.lengthsEnabled)
         self.lengthsEnabled(self.ownSize.isChecked())
@@ -2652,8 +2682,7 @@ class AddTessellateWidget(QtGui.QWidget):
             self.meshInfoGroup.setVisible(False)
 
     def lengthsEnabled(self, ownSize):
-        for field in (self.maxLen, self.curveLen, self.pointLen):
-            field.setEnabled(not ownSize)
+        self.maxLen.setEnabled(not ownSize)
 
     def leaveEvent(self, event):
         print("Leave Event")
@@ -3032,29 +3061,59 @@ class AddTessellateTask:
                 self.obj.ViewObject.Visibility = True
 
     def actionMesh(self):
-        """Mesh each object.  One that fails does not stop the others."""
-        from .GmshUtils import initialize
+        """Mesh all, then make or update the tessellation of each.  One that
+        fails does not stop the others."""
+        from .GmshUtils import initialize, meshTogether
 
         if not initialize():
             return
         ensureMaterials()
         self.counts = [0, 0]        # points and facets of all
         made, failed = [], []
+        # all in the same coordinates, as those that touch share a mesh
+        places = [globalOf(obj) for obj in self.objs]
+        shapes = []
+        for obj, place in zip(self.objs, places):
+            shape = obj.Shape.copy(False)
+            shape.Placement = place * shape.Placement
+            shapes.append(shape)
+        if self.form.ownSize.isChecked():
+            maxLens = [float(gmshDefaults(obj)[1]) for obj in self.objs]
+        else:
+            maxLens = [float(self.form.maxLen.value.text())] * len(self.objs)
+        accuracy = float(self.form.accuracy.value.text())
+        segments = float(self.form.segments.value.text())
+        quads = self.form.meshType.currentText() == "Quadrangular"
+        if min(maxLens + [accuracy, segments]) <= 0:
+            FreeCAD.Console.PrintError(
+                "Gmsh Tessellate: the values have to be larger than 0\n")
+            return
         progress = FreeCAD.Base.ProgressIndicator()
         progress.start("Gmsh Tessellate", len(self.objs))
         try:
-            for self.obj in self.objs:
-                self.tess = None
-                try:
-                    new = self.meshOne()
-                except Exception as e:      # Gmsh raises a plain Exception
-                    failed.append(f"{self.obj.Label}: {e}")
-                else:
-                    if new:
-                        made.append(self.tess)
-                progress.next()
+            meshes = meshTogether(
+                shapes, maxLens, accuracy, segments, quads,
+                lambda n: [progress.next() for _i in range(n)],
+                self.form.together.isChecked())
         finally:
             progress.stop()
+        for self.obj, place, maxLen, mesh in zip(
+                self.objs, places, maxLens, meshes):
+            self.tess = None
+            try:
+                if isinstance(mesh, Exception):
+                    raise mesh
+                points, self.facets = mesh
+                if not self.facets:
+                    raise RuntimeError("Gmsh made no facets")
+                place = place.inverse()
+                self.vertex = [place.multVec(p) for p in points]
+                new = self.useMesh(maxLen, accuracy, segments)
+            except Exception as e:      # Gmsh raises a plain Exception
+                failed.append(f"{self.obj.Label}: {e}")
+            else:
+                if new:
+                    made.append(self.tess)
         self.form.Vertex.value.setText(str(self.counts[0]))
         self.form.Facets.value.setText(str(self.counts[1]))
         self.form.meshInfoGroup.setVisible(True)
@@ -3069,106 +3128,60 @@ class AddTessellateTask:
             FreeCAD.Console.PrintError(text + "\n")
             QtGui.QMessageBox.warning(None, "Gmsh Tessellate", text)
 
-    def meshOne(self):
-        """Mesh self.obj.  True if its tessellation is new, False if it was
-        there and has been updated."""
-        from .GmshUtils import (
-            meshObject,
-            getVertex,
-            getFacets,
-            getMeshLen,
-            printMeshInfo,
-            printMyInfo,
-        )
-        from .GDMLObjects import GDMLGmshTessellated, GDMLTriangular
+    def useMesh(self, maxLen, accuracy, segments):
+        """Put self.vertex and self.facets in the tessellation of self.obj.
+        True if it is new, False if it was there and has been updated."""
+        from .GmshUtils import getMeshLen
+        from .GDMLObjects import GDMLGmshTessellated
         from .GDMLWorld import intoWorld
 
-        print("Action Gmsh : " + self.obj.Name)
-        typeDict = {'Triangular': 6, 'Quadrangular': 8}
-        print("Object " + self.obj.Label)
         self.operationType = 1
-        obj2Mesh = self.obj
-        if hasattr(self.obj, 'tessellated'):
-            if self.obj.tessellated is not None:
-                self.operationType = 2
-
-        # Read mesh parameters from the dialog — always available regardless
-        # of whether the selected object has a Proxy (e.g. plain STEP imports
-        # are Part::Feature objects with no Proxy).
-        mshType = self.form.meshType.currentText()
-        mshTy = typeDict[mshType]
-        if self.form.ownSize.isChecked():
-            _type, mshML, mshCL, mshPL = gmshDefaults(self.obj)
-        else:
-            mshML = self.form.maxLen.value.text()
-            mshCL = self.form.curveLen.value.text()
-            mshPL = self.form.pointLen.value.text()
-
-        if hasattr(self.obj, "Proxy"):
-            print(f"Has proxy {self.obj.Proxy}")
-            #print(dir(self.obj.Proxy))
-            #print(dir(self.obj))
-            # Is this a remesh of GDMLGmshTessellated
-            if hasattr(self.obj.Proxy, "Type"):
-                if self.obj.Proxy.Type == "GDMLGmshTessellated":
-                    if hasattr(self.obj.Proxy, "SourceObj"):
-                        print("Has source Object - ReMesh")
-                        obj2Mesh = self.obj.Proxy.SourceObj
-                    self.operationType = 3
-
-
-        if meshObject(obj2Mesh, 2, int(mshTy), float(mshML), \
-            float(mshCL), float(mshPL)):
-            print("get facets and vertex")
-            self.facets = getFacets()
-            self.vertex = getVertex()
-            if not self.facets:
-                raise RuntimeError("Gmsh made no facets")
-            ownVolume = hasOwnVolume(self.obj)
-            if not ownVolume:
-                # the new volume gets the placement of the solid
-                place = self.obj.Shape.Placement.inverse()
-                self.vertex = [place.multVec(v) for v in self.vertex]
-            if getattr(obj2Mesh, "tessellated", None) is None:
-                name = "GDMLTessellate_" + self.obj.Label
-                if ownVolume:
-                    vol = holderOf(self.obj)
-                else:
-                    vol = createPartVol(self.obj)
-                    vol.Placement = self.obj.Shape.Placement
-                self.tess = vol.newObject("Part::FeaturePython", name)
-                GDMLGmshTessellated(
-                    self.tess, self.obj, getMeshLen(self.obj), self.vertex,
-                    self.facets, "mm", getObjectMaterial(self.obj))
-                # Indicate that Object has been Tessellated
-                if not hasattr(self.obj, "tessellated"):
-                    self.obj.addProperty("App::PropertyLinkGlobal","tessellated","Base")
-                self.obj.tessellated = self.tess
-                # Suppress original from GDML export — tessellated version replaces it
-                replaceInExport(self.obj)
-            elif not ownVolume and holderOf(
-                    self.obj.tessellated) == holderOf(self.obj):
-                # made by 2.2.23 or before, which did not give it a volume
+        if getattr(self.obj, "tessellated", None) is not None:
+            self.operationType = 2
+        ownVolume = hasOwnVolume(self.obj)
+        if not ownVolume:
+            # the new volume gets the placement of the solid
+            place = self.obj.Shape.Placement.inverse()
+            self.vertex = [place.multVec(v) for v in self.vertex]
+        if getattr(self.obj, "tessellated", None) is None:
+            name = "GDMLTessellate_" + self.obj.Label
+            if ownVolume:
+                vol = holderOf(self.obj)
+            else:
                 vol = createPartVol(self.obj)
                 vol.Placement = self.obj.Shape.Placement
-                vol.addObject(self.obj.tessellated)
-            intoWorld(holderOf(self.obj.tessellated))
-            print(f"Number of Facets {len(self.facets)}")
-            self.processMesh(self.vertex, self.facets)
-            print(f"Operation {self.operationType}")
-            setGmshParms(
-                self.obj.tessellated,
-                ("App::PropertyEnumeration", "meshType", "Mesh Type", mshType),
-                ("App::PropertyLength", "meshMaxLen", "Mesh Max Len",
-                 float(mshML)),
-                ("App::PropertyLength", "meshCurveLen", "Curve Len",
-                 float(mshCL)),
-                ("App::PropertyLength", "meshPointFromLen", "Point From  Len",
-                 float(mshPL)))
-            if getattr(self.obj, "tetrahedra", None) is not None:
-                exportOnly(self.obj, self.obj.tessellated)
-            return self.operationType == 1
-        raise RuntimeError("Gmsh could not mesh it")
+            self.tess = vol.newObject("Part::FeaturePython", name)
+            GDMLGmshTessellated(
+                self.tess, self.obj, getMeshLen(self.obj), self.vertex,
+                self.facets, "mm", getObjectMaterial(self.obj))
+            # Indicate that Object has been Tessellated
+            if not hasattr(self.obj, "tessellated"):
+                self.obj.addProperty("App::PropertyLinkGlobal","tessellated","Base")
+            self.obj.tessellated = self.tess
+            # Suppress original from GDML export — tessellated version replaces it
+            replaceInExport(self.obj)
+        elif not ownVolume and holderOf(
+                self.obj.tessellated) == holderOf(self.obj):
+            # made by 2.2.23 or before, which did not give it a volume
+            vol = createPartVol(self.obj)
+            vol.Placement = self.obj.Shape.Placement
+            vol.addObject(self.obj.tessellated)
+        intoWorld(holderOf(self.obj.tessellated))
+        print(f"Number of Facets {len(self.facets)}")
+        self.processMesh(self.vertex, self.facets)
+        print(f"Operation {self.operationType}")
+        setGmshParms(
+            self.obj.tessellated,
+            ("App::PropertyEnumeration", "meshType", "Mesh Type",
+             self.form.meshType.currentText()),
+            ("App::PropertyLength", "meshMaxLen", "Mesh Max Len", maxLen),
+            ("App::PropertyLength", "meshAccuracy",
+             "How far facets may be from a curved face", accuracy),
+            ("App::PropertyInteger", "meshSegments", "Segments per circle",
+             int(segments)))
+        if getattr(self.obj, "tetrahedra", None) is not None:
+            exportOnly(self.obj, self.obj.tessellated)
+        return self.operationType == 1
 
 
     def leaveEvent(self, event):
@@ -3941,6 +3954,95 @@ class TetrahedronFeature:
                 "GDML_TessGroup",
                 "Cut the selected solids, or those in the selected volume or "
                 "group, into tetrahedra with Gmsh"
+            ),
+        }
+
+
+class OverlapsDialog(QtGui.QDialog):
+    """What checkOverlaps() found.  A row that is clicked is selected in the
+    document."""
+
+    def __init__(self, found, number):
+        from .GDMLOverlaps import HEADINGS, overlapRow
+
+        super().__init__(FreeCADGui.getMainWindow())
+        self.setWindowTitle(translate("GDML", "Check Overlaps"))
+        self.found = found
+        self.text = QtGui.QLabel(
+            f"{len(found)} overlaps among {number} solids. Click one to "
+            f"select its volumes." if found else
+            f"No overlaps among {number} solids")
+        self.table = QtGui.QTableWidget(len(found), len(HEADINGS))
+        self.table.setHorizontalHeaderLabels(HEADINGS)
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QtGui.QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QtGui.QAbstractItemView.SelectRows)
+        for r, f in enumerate(found):
+            for c, text in enumerate(overlapRow(f)):
+                self.table.setItem(r, c, QtGui.QTableWidgetItem(text))
+        self.table.resizeColumnsToContents()
+        self.table.itemSelectionChanged.connect(self.select)
+        self.table.setVisible(bool(found))
+        buttons = QtGui.QDialogButtonBox(QtGui.QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        layout = QtGui.QVBoxLayout(self)
+        layout.addWidget(self.text)
+        layout.addWidget(self.table)
+        layout.addWidget(buttons)
+        if found:
+            width = sum(self.table.columnWidth(c)
+                        for c in range(len(HEADINGS)))
+            self.resize(min(width + 60, 1400), min(180 + 30 * len(found), 600))
+
+    def select(self):
+        FreeCADGui.Selection.clearSelection()
+        for r in {i.row() for i in self.table.selectedItems()}:
+            for obj in self.found[r]["objects"]:
+                FreeCADGui.Selection.addSelection(obj)
+
+
+class CheckOverlapsFeature:
+    """Look for volumes that overlap: all in the world, or those selected."""
+
+    def Activated(self):
+        from .GDMLOverlaps import checkOverlaps, overlapRow
+
+        doc = FreeCAD.ActiveDocument
+        progress = FreeCAD.Base.ProgressIndicator()
+        progress.start("Check Overlaps", 0)
+        try:
+            found, number = checkOverlaps(
+                doc, FreeCADGui.Selection.getSelection(), step=progress.next)
+        finally:
+            progress.stop()
+        if not number:
+            QtGui.QMessageBox.information(
+                None, "Check Overlaps", "There are no volumes to check.")
+            return
+        for f in found:
+            volume, kind, other, depth, where, cause = overlapRow(f)
+            FreeCAD.Console.PrintWarning(
+                f"Check Overlaps: {volume} {kind} {other}: {depth} mm at "
+                f"({where}) {cause}\n")
+        if not found:
+            FreeCAD.Console.PrintMessage(
+                f"Check Overlaps: none among {number} solids\n")
+        dlg = OverlapsDialog(found, number)
+        (getattr(dlg, "exec", None) or dlg.exec_)()
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    def GetResources(self):
+        return {
+            "Pixmap": "GDML_CheckOverlaps",
+            "MenuText": QtCore.QT_TRANSLATE_NOOP(
+                "GDML_TessGroup", "Check Overlaps"
+            ),
+            "ToolTip": QtCore.QT_TRANSLATE_NOOP(
+                "GDML_TessGroup",
+                "Find volumes that overlap, which Geant4 cannot handle: of "
+                "the selected volumes, or of all in the world"
             ),
         }
 
@@ -4784,4 +4886,5 @@ FreeCADGui.addCommand("Mesh2TessCommand", Mesh2TessFeature())
 FreeCADGui.addCommand("Tess2MeshCommand", Tess2MeshFeature())
 FreeCADGui.addCommand("TetrahedronCommand", TetrahedronFeature())
 FreeCADGui.addCommand("MeshSizeCommand", MeshSizeFeature())
+FreeCADGui.addCommand("CheckOverlapsCommand", CheckOverlapsFeature())
 FreeCADGui.addCommand("SetScaleCommand", SetScaleFeature())

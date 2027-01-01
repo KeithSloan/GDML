@@ -442,6 +442,30 @@ The exporter is unchanged.
 | Menu commands | 118 tests, all `OK` |
 | A. fresh FreeCAD per file | 106 files, no regressions; every export byte for byte as with 2.2.23 |
 
+## GDML 2.2.26 — overlaps, January 2027
+
+| new | |
+|---|---|
+| Gmsh Tessellate meshes touching objects together (an option) | round parts that touch no longer overlap in Geant4 |
+| Accuracy in mm in place of "Curve Length" and "Length from Point" | facets stay within it, checked on a cylinder, sphere, cone and torus; more facets than before on large round parts |
+| Check Overlaps | finds what Geant4 finds |
+
+Overlaps in the STEP files of the test repo, in mm, by Geant4 11.5 (`CheckOverlaps`, 100 000 points per volume) and by Check Overlaps:
+
+| file | settings | Geant4 | Check Overlaps |
+|---|---|---|---|
+| calorimeter, shielded_detector, rods_in_block | default | none | none |
+| shielded_detector | accuracy 1 mm | 0.058 | 0.064 |
+| rods_in_block | not together | 0.044 | 0.046 |
+| rods_in_block | not together, accuracy 1 mm | 0.208 | 0.209 |
+| overlaps (wrong on purpose) | default | 1 | 1 |
+
+| check (Linux, FreeCAD 26.3) | result |
+|---|---|
+| Menu commands | 122 tests, all `OK` |
+
+The exporter is unchanged.
+
 ## TODO
 
 - [x] **FreeCAD 1.1.4**: full run, Geant4 comparison, compare with 1.1.3.

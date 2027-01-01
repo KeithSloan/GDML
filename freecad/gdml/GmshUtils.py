@@ -551,6 +551,245 @@ def meshTetrahedra(obj, size, segments=TETRA_SEGMENTS):
         os.rmdir(folder)
 
 
+SEGMENTS = 12               # default number of facets round a full circle
+
+
+def defaultAccuracy(box):
+    """How far facets may be from a curved face by default, in mm: 0.1, and
+    1/5000 of the longest side for what is larger than half a metre."""
+    return float(f"{max(0.1, maxCord(box) / 5000):.3g}")
+
+
+def _facetSize(radius, accuracy, segments, smallest):
+    """Length of an edge on a surface with this radius of curvature, so that
+    it is no further than accuracy from the surface, and there are at least
+    so many segments round a circle, unless they get very small."""
+    if radius > accuracy:
+        size = 2 * (2 * radius * accuracy - accuracy ** 2) ** 0.5
+    else:
+        size = 2 * accuracy     # the whole circle is as small as that
+    # edges come out longer than asked for: with 0.7 a cylinder, a sphere, a
+    # cone and a torus all stay within the accuracy
+    return min(0.7 * size, max(2 * np.pi * radius / segments, smallest))
+
+
+def _outward(points, groups, volume):
+    """The facets of all groups, one group for each face of a solid, turned so
+    that they look outward.  Those of one face agree; whether two faces do is
+    seen from an edge they share, which has to run in opposite directions."""
+    edges = {}
+    for g, facets in enumerate(groups):
+        for f in facets:
+            for a, b in zip(f, f[1:] + f[:1]):
+                edges.setdefault((min(a, b), max(a, b)), []).append((g, a < b))
+    near = [[] for _g in groups]
+    for uses in edges.values():
+        if len(uses) == 2 and uses[0][0] != uses[1][0]:
+            (g, up), (h, alsoUp) = uses
+            near[g].append((h, up == alsoUp))
+            near[h].append((g, up == alsoUp))
+
+    turn, shells = {}, []
+    for start in range(len(groups)):
+        if start in turn:
+            continue
+        turn[start], shell, todo = False, [], [start]
+        while todo:
+            g = todo.pop()
+            shell += [f[::-1] if turn[g] else f for f in groups[g]]
+            for h, differ in near[g]:
+                if h not in turn:
+                    turn[h] = turn[g] != differ
+                    todo.append(h)
+        shells.append((sum(
+            points[f[0]].dot(points[f[i]].cross(points[f[i + 1]]))
+            for f in shell for i in range(1, len(f) - 1)) / 6, shell))
+
+    # the largest is the outside; others are cavities if the volume says so
+    result, total = [], 0
+    for size, shell in sorted(shells, key=lambda x: -abs(x[0])):
+        want = 1 if total < volume or not result else -1
+        total += want * abs(size)
+        result += shell if size * want >= 0 else [f[::-1] for f in shell]
+    return result
+
+
+def _meshCluster(shapes, maxLens, accuracy, segments, quads):
+    """Mesh the surfaces of shapes in one Gmsh model.  Solids that touch share
+    the face between them, so it has one mesh: two meshes of a round face
+    would cut into each other.  Returns [(points, facets)] in the order of
+    shapes, or raises an exception."""
+    import shutil
+    import tempfile
+    from collections import Counter
+
+    perRadian = 1000            # only to get the curvature from Gmsh
+    options = {
+        "Mesh.Algorithm": 6,
+        "Mesh.RecombineAll": 1 if quads else 0,     # see setMeshParms()
+        "Mesh.RecombinationAlgorithm": 0 if quads else 1,
+        "Mesh.MeshSizeMin": 0,
+        "Mesh.MeshSizeMax": 1e22,
+        "Mesh.MeshSizeFromPoints": 0,
+        "Mesh.MeshSizeFromCurvature": perRadian,
+        "Mesh.MeshSizeExtendFromBoundary": 0,
+    }
+    before = {name: gmsh.option.getNumber(name) for name in options}
+    folder = tempfile.mkdtemp()
+    model = gmsh.model
+    try:
+        gmsh.clear()
+        for name, value in options.items():
+            gmsh.option.setNumber(name, value)
+        made = []
+        for i, shape in enumerate(shapes):
+            path = os.path.join(folder, f"{i}.brep")
+            shape.exportBrep(path)
+            made.append(model.occ.importShapes(path))
+        if len(shapes) > 1:
+            _all, pieces = model.occ.fragment(
+                [x for tags in made for x in tags], [])
+            pieces = iter(pieces)
+            made = [[x for _tag in tags for x in next(pieces)]
+                    for tags in made]
+            for shape, tags in zip(shapes, made):
+                volume = sum(model.occ.getMass(*x) for x in tags)
+                if abs(volume - shape.Volume) > 1e-3 * shape.Volume:
+                    raise RuntimeError("the parts could not be joined")
+        model.occ.synchronize()
+
+        size, curved, faces = {}, set(), []
+        for shape, maxLen, tags in zip(shapes, maxLens, made):
+            if tags[0][0] == 3:
+                # one by one: the directions are not right with combined=True
+                mine = []
+                for x in tags:
+                    mine += model.getBoundary([x], combined=False,
+                                              oriented=True)
+                # without what is inside a solid that was cut by another
+                count = Counter(abs(tag) for _dim, tag in mine)
+                mine = [x for x in mine if count[abs(x[1])] == 1]
+            else:
+                mine = [x for x in tags if x[0] == 2]
+            faces.append(mine)
+            smallest = min(1.0, maxCord(shape.BoundBox) / 100)
+            for dim, tag in mine:
+                face = (dim, abs(tag))
+                parts = [face] + model.getBoundary(
+                    [face], combined=False, oriented=False)
+                parts += model.getBoundary(
+                    [face], combined=False, oriented=False, recursive=True)
+                flat = model.getType(*face) == "Plane"
+                for x in parts:
+                    old = size.get(x, (1e22, 1e22))
+                    size[x] = (min(old[0], maxLen), min(old[1], smallest))
+                    if not flat or (x[0] == 1 and model.getType(*x) != "Line"):
+                        curved.add(x)
+        x0, y0, z0, x1, y1, z1 = model.getBoundingBox(-1, -1)
+        noCurve = 0.9 * max(x1 - x0, y1 - y0, z1 - z0)
+
+        def sizeAt(dim, tag, x, y, z, lc):
+            largest, smallest = size.get((dim, tag), (lc, 0))
+            if (dim, tag) in curved and lc < noCurve:
+                radius = lc * perRadian / (2 * np.pi)
+                return min(largest, _facetSize(radius, accuracy, segments,
+                                               smallest))
+            return largest
+
+        model.mesh.setSizeCallback(sizeAt)
+        try:
+            model.mesh.generate(2)
+        finally:
+            model.mesh.removeSizeCallback()
+
+        tags, coords, _ = model.mesh.getNodes()
+        where = {int(t): i for i, t in enumerate(tags)}
+        coords = np.asarray(coords).reshape(-1, 3)
+        result = []
+        for shape, mine in zip(shapes, faces):
+            number, points, groups = {}, [], []
+            for dim, tag in mine:
+                group = []
+                for kind, corners in ((2, 3), (3, 4)):
+                    _t, nodes = model.mesh.getElementsByType(kind, abs(tag))
+                    for i in range(0, len(nodes), corners):
+                        f = [int(n) for n in nodes[i:i + corners]]
+                        if len(set(f)) < corners:
+                            continue        # at the tip of a cone
+                        for n in f:
+                            if n not in number:
+                                number[n] = len(points)
+                                points.append(FreeCAD.Vector(
+                                    *(float(c) for c in coords[where[n]])))
+                        group.append([number[n] for n in f])
+                groups.append(group)
+            facets = _outward(points, groups, shape.Volume)
+            result.append((points, facets))
+        return result
+    finally:
+        for name, value in before.items():
+            gmsh.option.setNumber(name, value)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _clusters(shapes):
+    """Numbers of the shapes that may touch, together: their boxes do."""
+    boxes = []
+    for shape in shapes:
+        box = FreeCAD.BoundBox(shape.BoundBox)
+        box.enlarge(1e-4)
+        boxes.append(box)
+    found = []
+    for i, shape in enumerate(shapes):
+        together = [i]
+        if shape.Solids:
+            for c in [c for c in found if shapes[c[0]].Solids and
+                      any(boxes[j].intersect(boxes[i]) for j in c)]:
+                together += c
+                found.remove(c)
+        found.append(sorted(together))
+    return found
+
+
+def meshTogether(shapes, maxLens, accuracy, segments=SEGMENTS, quads=False,
+                 step=None, together=True):
+    """Mesh the surfaces of shapes, all in the same coordinates, so that those
+    that touch have the same mesh where they do; with together False each is
+    meshed by itself.  maxLens: the largest facet
+    edge for each, in mm; accuracy: how far facets may be from a curved face,
+    in mm; segments: the least number of facets round a circle.  step(n) is
+    called after each n shapes.  Call initialize() first.
+
+    Returns for each shape (points, facets), or the exception if it failed."""
+    result = [None] * len(shapes)
+    clusters = (_clusters(shapes) if together
+                else [[i] for i in range(len(shapes))])
+    for cluster in clusters:
+        tries = [cluster]
+        if len(cluster) > 1:
+            tries += [[i] for i in cluster]
+        for some in tries:
+            try:
+                made = _meshCluster([shapes[i] for i in some],
+                                    [maxLens[i] for i in some],
+                                    accuracy, segments, quads)
+            except Exception as e:      # Gmsh raises a plain Exception
+                made = [e] * len(some)
+                if len(some) > 1:
+                    FreeCAD.Console.PrintWarning(
+                        f"Gmsh: {len(some)} parts that touch could not be "
+                        f"meshed together ({e}): each is meshed by itself. "
+                        f"Use Check Overlaps\n")
+                    continue
+            for i, m in zip(some, made):
+                result[i] = m
+            if some is cluster and len(some) > 1:
+                break
+        if step:
+            step(len(cluster))
+    return result
+
+
 def meshObject(obj, dim, algol, lm, lc, lp):
     # Create gmsh from shape or mesh
     # Clear any previous models
