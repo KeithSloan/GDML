@@ -434,11 +434,12 @@ The exporter is unchanged.
 | Reset World made the world 1.3 times larger each time | the old box no longer counts: the same size each time, and it can shrink |
 | The first use of a tessellation command on a STEP model put the world box in an inner volume | it goes in the outer one, sized to contain everything |
 | Gmsh Tessellate on a whole STEP model left out its first solid | all are tessellated |
+| A STEP file imported next to the world: its volumes stayed outside, and Reset World found nothing | Tessellate, Gmsh Tessellate and Reset World put them in the world, where they were |
 | Set SensDet with several volumes selected set only the first | one dialog sets all |
 
 | check (Linux, FreeCAD 26.3) | result |
 |---|---|
-| Menu commands | 116 tests, all `OK` |
+| Menu commands | 118 tests, all `OK` |
 | A. fresh FreeCAD per file | 106 files, no regressions; every export byte for byte as with 2.2.23 |
 
 ## TODO

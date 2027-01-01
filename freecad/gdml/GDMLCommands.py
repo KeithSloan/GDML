@@ -3081,6 +3081,7 @@ class AddTessellateTask:
             printMyInfo,
         )
         from .GDMLObjects import GDMLGmshTessellated, GDMLTriangular
+        from .GDMLWorld import intoWorld
 
         print("Action Gmsh : " + self.obj.Name)
         typeDict = {'Triangular': 6, 'Quadrangular': 8}
@@ -3151,6 +3152,7 @@ class AddTessellateTask:
                 vol = createPartVol(self.obj)
                 vol.Placement = self.obj.Shape.Placement
                 vol.addObject(self.obj.tessellated)
+            intoWorld(holderOf(self.obj.tessellated))
             print(f"Number of Facets {len(self.facets)}")
             self.processMesh(self.vertex, self.facets)
             print(f"Operation {self.operationType}")
@@ -3179,6 +3181,7 @@ class AddTessellateTask:
 class TessellateFeature:
     def Activated(self):
         import MeshPart
+        from .GDMLWorld import intoWorld
         from .GDMLObjects import (
             GDMLTessellated,
             GDMLTriangular,
@@ -3219,6 +3222,7 @@ class TessellateFeature:
                 # and the object is invisible in the 3D view.
                 myTess.Proxy.createGeometry(myTess)
                 vol.Placement = placement
+                intoWorld(vol)
                 replaceInExport(obj)
                 FreeCAD.ActiveDocument.recompute()
                 if FreeCAD.GuiUp:

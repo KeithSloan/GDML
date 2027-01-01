@@ -87,6 +87,31 @@ def giveWorldBox(doc):
     return world, solid
 
 
+def intoWorld(obj):
+    """Put the outermost volume that obj is in, or obj itself, in the world
+    volume, if the document has one, where it stays in the same place.  Only
+    what is in the world is exported, and a STEP file is imported next to it.
+    Returns what was moved, or None."""
+    world = findWorldVol(obj.Document)
+    if world is None or worldSolid(world) is None:
+        return None
+    top, inner = None, obj
+    while inner is not None:
+        if inner == world:
+            return None
+        if inner.TypeId == "App::Part":
+            top = inner
+        inner = next((x for x in inner.InList if _isGroup(x)), None)
+    if (top is None or worldSolid(top) is not None and top != obj
+            or any(x.TypeId == "App::Link" for x in top.InList)):
+        return None             # a world of its own, or the source of links
+    top.Placement = world.Placement.inverse() * top.Placement
+    world.addObject(top)
+    FreeCAD.Console.PrintMessage(
+        f"{top.Label} was outside the world and is now in {world.Label}\n")
+    return top
+
+
 def _addBox(total, box, matrix):
     if box.isValid():
         total.add(box.transformed(matrix))
@@ -145,11 +170,24 @@ def resetWorld(doc=None):
     if _type(solid) != "GDMLBox":
         raise ValueError(f"the world {world.Label} is not a box: its solid "
                          f"is {solid.Label}")
+    outside = [o for o in doc.Objects if o != world and hasattr(o, "Shape")
+               and not any(_isGroup(x) or hasattr(x, "Shape")
+                           for x in o.InList)
+               and getattr(o, "exportFlag", True) and o.Shape.Faces]
+    for vol in [o for o in doc.Objects if o.TypeId == "App::Part"
+                and not any(_isGroup(x) for x in o.InList)]:
+        if vol != world:
+            intoWorld(vol)
     total = FreeCAD.BoundBox()
     for child in world.Group:
         _extent(child, FreeCAD.Matrix(), total, solid)
+    loose = ", ".join(o.Label for o in outside[:5])
     if not total.isValid():
-        raise ValueError(f"there is nothing in the world {world.Label}")
+        raise ValueError(f"there is nothing in the world {world.Label}"
+                         + (f". Drag into it: {loose}" if loose else ""))
+    if loose:
+        FreeCAD.Console.PrintWarning(
+            f"Reset World: not in {world.Label}, and not exported: {loose}\n")
     # GDML puts the box round the origin
     mul = GDMLShared.getMult(solid)
     for name, low, high in (("x", total.XMin, total.XMax),

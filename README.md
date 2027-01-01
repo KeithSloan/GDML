@@ -214,7 +214,7 @@ Reports, for each selected mesh, the number of elements and points, the shortest
 
 ## World volume and sensitive detectors
 
-- **Resize World to contain all volumes** makes the box of the world 1.3 times what its contents need. The world is the outer volume (Part) of the document. In a STEP model that has no world box it makes one.
+- **Resize World to contain all volumes** makes the box of the world 1.3 times what its contents need. The world is the outer volume (Part) of the document. In a STEP model that has no world box it makes one. Volumes that are next to the world, where a STEP file is imported, are put in it.
 - **Set SensDet** makes the selected volumes sensitive detectors: one name for all that are selected. In a STEP model, tessellate first, then select the `LV-<name>` volumes.
 
 ---
