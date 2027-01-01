@@ -24,6 +24,7 @@ All Python lives under `freecad/gdml/`.
 | `GDMLCommands.py` | All FreeCAD GUI commands and dialogs (toolbar, menus) |
 | `GmshUtils.py` | Gmsh tessellation helpers (`GmshTessellate`, `GmshMinTessellate`) |
 | `GDMLMeshSize.py` | Size of a mesh (elements, edges, volume against the original) for the **Mesh Size** command and the Tetrahedron panel; `meshReport(objs)` works without the GUI |
+| `GDMLWorld.py` | Which App::Part is the world (`findWorldVol`), its box, and `resetWorld()`; works without the GUI. Do not take the first App::Part of a document: a STEP file makes the inner ones first |
 | `init_gui.py` | Workbench activation, toolbar/menu registration, `MyObserver` |
 | `GDMLShared.py` | Shared globals (trace, define, printverbose) |
 | `GDMLLog.py` | Export warnings/errors → Report View and `<file>.gdml.log` (`start`/`stop` around an export; `warning`, `error`, `info`) |

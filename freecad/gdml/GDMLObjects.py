@@ -130,7 +130,12 @@ def addMaterialsFromGroup(doc, MatList, grpName):
 
 def buildDefaultGDMLDoc(doc):
     from .importGDML import processGDML, joinDir
+    from .GDMLWorld import findWorldVol, resetWorld, worldSolid
     print(f"Rebuilding Materials Structure")
+
+    world = findWorldVol(doc) if doc is not None else None
+    solid = worldSolid(world) if world else None
+    before = set(world.Group) if world else None
 
     processGDML(
             doc,
@@ -140,6 +145,18 @@ def buildDefaultGDMLDoc(doc):
             1,          # Process type = 1
             True,
         )
+
+    if world is None:
+        return
+    # Default.gdml has a world box: it has gone into the volume that was there
+    if solid is not None:       # which has its own
+        for obj in [o for o in world.Group if o not in before]:
+            doc.removeObject(obj.Name)
+        return
+    try:
+        resetWorld(doc)
+    except ValueError as e:     # it is empty
+        print(f"World box: {e}")
 
 
 def rebuildMaterialsList():

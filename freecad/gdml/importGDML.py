@@ -3672,13 +3672,11 @@ def processDefines(root, doc):
     GDMLShared.processDefines(doc)
 
 def findWorldVol():
-    doc = FreeCAD.ActiveDocument
-    for obj in doc.Objects:
-        if obj.TypeId == "App::Part":
-            print(f"World Volume {obj.Name}")
-            return obj
-    print("World Volume Not Found")
-    return None
+    from .GDMLWorld import findWorldVol as find
+
+    world = find(FreeCAD.ActiveDocument)
+    print(f"World Volume {world.Name}" if world else "World Volume Not Found")
+    return world
 
 
 def processGDML(doc, flag, filename, prompt, processType, initFlg):

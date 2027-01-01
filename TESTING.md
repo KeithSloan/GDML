@@ -426,6 +426,21 @@ The exporter is unchanged.
 | Menu commands | 110 tests, all `OK` |
 | The same STEP model by Tessellate and by Gmsh Tessellate | the same volumes, positions and rotations in the GDML files |
 
+## GDML 2.2.25 — world volume of a STEP model, January 2027
+
+| fixed | now |
+|---|---|
+| Reset World failed on a STEP model ("no attribute 'x'") | it finds the outer volume and its box; it also moves a box that an earlier version had put in an inner volume |
+| Reset World made the world 1.3 times larger each time | the old box no longer counts: the same size each time, and it can shrink |
+| The first use of a tessellation command on a STEP model put the world box in an inner volume | it goes in the outer one, sized to contain everything |
+| Gmsh Tessellate on a whole STEP model left out its first solid | all are tessellated |
+| Set SensDet with several volumes selected set only the first | one dialog sets all |
+
+| check (Linux, FreeCAD 26.3) | result |
+|---|---|
+| Menu commands | 116 tests, all `OK` |
+| A. fresh FreeCAD per file | 106 files, no regressions; every export byte for byte as with 2.2.23 |
+
 ## TODO
 
 - [x] **FreeCAD 1.1.4**: full run, Geant4 comparison, compare with 1.1.3.

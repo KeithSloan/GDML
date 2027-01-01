@@ -212,6 +212,11 @@ Documents with a tetrahedral mesh have to be exported again with 2.2.23 or later
 
 Reports, for each selected mesh, the number of elements and points, the shortest, mean and longest edge, the volume, and how far that is from the solid it was made from. It takes GDML tessellated solids, tetrahedra and FreeCAD meshes; select a volume for all the meshes in it, or nothing for all in the document. The figures are written to the Report View too. From Python: `freecad.gdml.GDMLMeshSize.meshReport(objects)`.
 
+## World volume and sensitive detectors
+
+- **Resize World to contain all volumes** makes the box of the world 1.3 times what its contents need. The world is the outer volume (Part) of the document. In a STEP model that has no world box it makes one.
+- **Set SensDet** makes the selected volumes sensitive detectors: one name for all that are selected. In a STEP model, tessellate first, then select the `LV-<name>` volumes.
+
 ---
 
 ## Import / Export

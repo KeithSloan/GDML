@@ -185,12 +185,11 @@ def solidsToMesh(selection):
     """The objects to mesh, each once: those selected and, for a volume or a
     group, the solids in it.  In a volume, what is only used by another solid
     (the parts of a boolean) and the box of the world are left out."""
-    from .exportGDML import findWorld
+    from .GDMLWorld import findWorldVol, worldSolid
 
-    try:
-        world = findWorld(FreeCAD.ActiveDocument)
-    except ValueError:      # not a GDML document, as after opening a STEP file
-        world = None
+    world = findWorldVol(FreeCAD.ActiveDocument)
+    # None in a STEP file: there the first solid is one like the others
+    worldBox = worldSolid(world) if world else None
     found = []
 
     def add(obj):
@@ -198,15 +197,13 @@ def solidsToMesh(selection):
             found.append(obj)
 
     def inside(group):
-        first = group == world
         for obj in group.Group:
             if isGroup(obj):
                 inside(obj)
                 continue
             if not getattr(getattr(obj, "Shape", None), "Faces", []):
                 continue
-            box, first = first, False
-            if box or any(not isGroup(user) and hasattr(user, "Shape")
+            if obj == worldBox or any(not isGroup(user) and hasattr(user, "Shape")
                           and getattr(user, "tessellated", None) != obj
                           and getattr(user, "tetrahedra", None) != obj
                           for user in obj.InList):
@@ -279,6 +276,16 @@ def replaceInExport(obj):
         obj.addProperty("App::PropertyBool", "exportFlag", "Base",
                         "Export to GDML")
     obj.exportFlag = False
+
+
+def ensureMaterials():
+    """Load the default materials and the world box if the document has none,
+    as after opening a STEP file.  Done first, so that they do not go into a
+    volume that is just being made."""
+    from .GDMLObjects import buildDefaultGDMLDoc
+
+    if FreeCAD.ActiveDocument.getObject("Materials") is None:
+        buildDefaultGDMLDoc(FreeCAD.ActiveDocument)
 
 
 def holderOf(obj):
@@ -465,53 +472,59 @@ class SetSkinSurfaceFeature:
 
 
 class GDMLSetSensDet(QtGui.QDialog):
-    def __init__(self, sel):
+    """One sensitive detector name for all of the volumes vols."""
+
+    def __init__(self, vols):
         super(GDMLSetSensDet, self).__init__()
-        self.select = sel
+        self.vols = vols
         self.initUI()
 
     def initUI(self):
-        print("initUI")
         self.setGeometry(150, 150, 250, 250)
         self.setWindowTitle("Set SensDet")
+        names = [v.Label for v in self.vols]
+        text = ", ".join(names[:5]) + (", ..." if len(names) > 5 else "")
+        if len(names) > 1:
+            text = f"{len(names)} volumes: {text}"
+        self.volumes = QtGui.QLabel(text)
+        self.volumes.setWordWrap(True)
+        self.volumes.setToolTip("\n".join(names))
         self.auxvalue = QtGui.QLineEdit()
+        now = {getattr(v, "SensDet", "") for v in self.vols}
+        if len(now) == 1:
+            self.auxvalue.setText(now.pop())
         self.buttonSet = QtGui.QPushButton(translate("GDML", "Set SensDet"))
         self.buttonSet.clicked.connect(self.onSet)
         layout = QtGui.QVBoxLayout()
+        layout.addWidget(self.volumes)
         layout.addWidget(self.auxvalue)
         layout.addWidget(self.buttonSet)
         self.setLayout(layout)
 
     def onSet(self):
-        obj = self.select[0].Object
         auxvalue = self.auxvalue.text()
-        print(f"auxvalue {auxvalue}")
-        if hasattr(obj, "SensDet"):
-            obj.SensDet = auxvalue
-        else:
-            obj.addProperty(
-                "App::PropertyString", "SensDet", "GDML", "SensDet"
-            ).SensDet = auxvalue
+        for vol in self.vols:
+            if not hasattr(vol, "SensDet"):
+                vol.addProperty(
+                    "App::PropertyString", "SensDet", "GDML", "SensDet")
+            vol.SensDet = auxvalue
         self.close()
 
 
 class SetSensDetFeature:
     def Activated(self):
-
-        print("Add SetSensDet")
-        sel = FreeCADGui.Selection.getSelectionEx()
-        # print(sel)
-        for s in sel:
-            # print(s)
-            # print(dir(s))
-            if hasattr(s.Object, "LinkedObject"):
-                obj = s.Object.LinkedObject
-            else:
-                obj = s.Object
-            if obj.TypeId == "App::Part":
-                dialog = GDMLSetSensDet(sel)
-                dialog.exec_()
-        return
+        vols = []
+        for obj in FreeCADGui.Selection.getSelection():
+            # a link stands for its volume
+            vol = obj.LinkedObject if obj.TypeId == "App::Link" else obj
+            if vol is None or vol.TypeId != "App::Part":
+                FreeCAD.Console.PrintWarning(
+                    f"Set SensDet: {obj.Label} is not a volume (Part)\n")
+            elif vol not in vols:
+                vols.append(vol)
+        if vols:
+            dialog = GDMLSetSensDet(vols)
+            dialog.exec_()
 
     def IsActive(self):
         if FreeCAD.ActiveDocument is None:
@@ -3024,6 +3037,7 @@ class AddTessellateTask:
 
         if not initialize():
             return
+        ensureMaterials()
         self.counts = [0, 0]        # points and facets of all
         made, failed = [], []
         progress = FreeCAD.Base.ProgressIndicator()
@@ -3172,6 +3186,8 @@ class TessellateFeature:
             ViewProviderExtension,
         )
 
+        if FreeCADGui.Selection.getSelection():
+            ensureMaterials()
         for obj in FreeCADGui.Selection.getSelection():
             # if len(obj.InList) == 0: # allowed only for for top level objects
             print("Action Tessellate")
@@ -3809,6 +3825,7 @@ class AddTetrahedronTask:
 
         if not initialize():
             return
+        ensureMaterials()
         segments = self.form.segments.value()
         meshes, failed = [], []
         progress = FreeCAD.Base.ProgressIndicator()
@@ -4230,56 +4247,26 @@ class ExpandMaxFeature:
 
 
 def getWorldVol():
-    doc = FreeCAD.ActiveDocument
-    if doc is not None:
-        # Find world Vol
-        for obj in doc.Objects:
-            if hasattr(obj, "TypeId"):
-                if obj.TypeId == "App::Part":
-                    return obj
+    from .GDMLWorld import findWorldVol
+
+    if FreeCAD.ActiveDocument is not None:
+        return findWorldVol(FreeCAD.ActiveDocument)
 
 
 class ResetWorldFeature:
     def Activated(self):
-        print("Reset World Coordinates")
-        vol = getWorldVol()
-        if vol is not None:
-            if hasattr(vol, "OutList"):
-                if len(vol.OutList) >= 3:
-                    worldObj = vol.OutList[1]
-                    # self.BoundingBox(vol, worldObj)
-                    bb = self.BoundingBox(vol)
-                    x = 2 * max(abs(bb.XMin), abs(bb.XMax))
-                    y = 2 * max(abs(bb.YMin), abs(bb.YMax))
-                    z = 2 * max(abs(bb.ZMin), abs(bb.ZMax))
-                    worldObj.x = 1.30 * x
-                    worldObj.y = 1.30 * y
-                    worldObj.z = 1.30 * z
-                    worldObj.recompute()
-                    if FreeCAD.GuiUp:
-                        FreeCADGui.SendMsgToActiveView("ViewFit")
+        from .GDMLWorld import resetWorld
 
-    def BoundingBox(self, vol):
-        if hasattr(vol, "Shape"):
-            shape = vol.Shape
-            # GDMLGmshTessellated keeps fp.Shape empty to avoid the
-            # BRepMesh hang; the real geometry lives in fp.GmshShape.
-            if shape.isNull() or not shape.isValid():
-                gmsh_shape = getattr(vol, "GmshShape", None)
-                if gmsh_shape is not None and not gmsh_shape.isNull():
-                    return gmsh_shape.BoundBox
-            return shape.BoundBox
-        elif vol.TypeId == "App::Part" or vol.TypeId == "App::Link":
-            placement = vol.Placement
-            matrix = placement.Matrix
-            calcBox = FreeCAD.BoundBox()
-            for obj in vol.OutList:
-                bb = self.BoundingBox(obj)
-                bbtrans = bb.transformed(matrix)
-                calcBox.add(bbtrans)
-            return calcBox
-        else:
-            return FreeCAD.BoundBox()
+        try:
+            box = resetWorld(FreeCAD.ActiveDocument)
+        except ValueError as e:
+            FreeCAD.Console.PrintWarning(f"Reset World: {e}\n")
+            QtGui.QMessageBox.warning(None, "Reset World", str(e))
+            return
+        FreeCAD.Console.PrintMessage(
+            f"Reset World: {box.Label} is {box.x:.6g} x {box.y:.6g} x "
+            f"{box.z:.6g} {box.lunit}\n")
+        FreeCADGui.SendMsgToActiveView("ViewFit")
 
     def IsActive(self):
         if FreeCAD.ActiveDocument is None:
