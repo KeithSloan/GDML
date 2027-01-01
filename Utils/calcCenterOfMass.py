@@ -365,6 +365,24 @@ def topologyMoments(points, facets) -> tuple:
     return (float(vol), Vector(*[float(x) for x in first]), II)
 
 
+def isGmshTessellated(obj) -> bool:
+    return getattr(getattr(obj, 'Proxy', None), 'Type', '') == 'GDMLGmshTessellated'
+
+
+def gmshMoments(obj) -> tuple:
+    """ (volume, volume-weighted centre, inertia about the origin) of a GDML
+    solid made by Gmsh Tessellate, in world coordinates.  Its Shape is empty:
+    the facets are in its Proxy. """
+    place = parentPlacement(obj).multiply(obj.Placement)
+    scale = FreeCAD.Units.Quantity(f"1 {obj.lunit}").getValueAs("mm").Value
+    points = [place.multVec(FreeCAD.Vector(v) * scale)
+              for v in obj.Proxy.vertex]
+    triangles = []
+    for f in obj.Proxy.facets:      # quads as two triangles, as exported
+        triangles += [(f[0], f[k], f[k + 1]) for k in range(1, len(f) - 1)]
+    return topologyMoments(points, triangles)
+
+
 def meshMoments(obj) -> tuple:
     """ Moments of a Mesh::Feature in world coordinates, exactly from its
     triangles.  Rebuilding a solid with makeShapeFromMesh(..., 0.5) merged
@@ -454,6 +472,12 @@ def partCM(part) -> tuple:
 
         elif obj.TypeId == "Mesh::Feature":
             vol, cmSum, IIorigin = meshMoments(obj)
+            II += IIorigin
+            cm += cmSum
+            totVol += vol
+
+        elif isGmshTessellated(obj):
+            vol, cmSum, IIorigin = gmshMoments(obj)
             II += IIorigin
             cm += cmSum
             totVol += vol

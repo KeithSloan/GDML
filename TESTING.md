@@ -490,9 +490,15 @@ saving and opening again, and after moving the volume. It fails with 2.2.26.
 
 | check (Linux, FreeCAD 26.3) | result |
 |---|---|
-| Menu commands | 124 tests, all `OK` |
+| Menu commands | 124 tests, all `OK`; on macOS too |
 | Export check (`run_export_check.sh`) | `PASS`; the exports are the same as those of 2.2.26, byte for byte |
 | Geant4 | 88 of 88 load; 87 the same as FreeCAD, `Sweep` differs as before |
+
+Added to the test repo after that: `Screws`, six screws in one volume, each moved
+and turned, like the file from the issue, and `Screws_Gmshed`, the same after Gmsh
+Tessellate, the first test file with Gmsh tessellations in it; and a command test
+with the first. Both are exported the same in the three ways and match FreeCAD in
+Geant4. `calcCenterOfMass.py` now measures Gmsh tessellations.
 
 ## TODO
 
