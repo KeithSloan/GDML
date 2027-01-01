@@ -477,6 +477,23 @@ Overlaps in the STEP files of the test repo, in mm, by Geant4 11.5 (`CheckOverla
 
 The exporter is unchanged.
 
+## GDML 2.2.27 — where Gmsh tessellations are drawn, January 2027
+
+Reported on issue 185 (and like the old issue 81): parts seemed to move when
+tessellated with Gmsh. The GDML was right; the 3D view was not. The facets were
+put at the top of the 3D scene, so the placement of the volume and of those it is
+in was left out, and hiding or deleting the object did not remove them. They are
+now drawn with the object, with its colour and display mode.
+
+A command test checks where the facets are drawn: after tessellating, after
+saving and opening again, and after moving the volume. It fails with 2.2.26.
+
+| check (Linux, FreeCAD 26.3) | result |
+|---|---|
+| Menu commands | 124 tests, all `OK` |
+| Export check (`run_export_check.sh`) | `PASS`; the exports are the same as those of 2.2.26, byte for byte |
+| Geant4 | 88 of 88 load; 87 the same as FreeCAD, `Sweep` differs as before |
+
 ## TODO
 
 - [x] **FreeCAD 1.1.4**: full run, Geant4 comparison, compare with 1.1.3.

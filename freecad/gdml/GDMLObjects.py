@@ -6031,55 +6031,65 @@ class ViewProviderGmshTessellated(ViewProvider):
         exist regardless of whether __init__ was called before attach() during
         document restore.
         """
-        if hasattr(self, "_sep"):
+        if hasattr(self, "_drawn"):
             return
         from pivy import coin
-        self._sep = coin.SoSeparator()
-        # SoShapeHints UNKNOWN_ORDERING disables back-face culling.
-        self._hints = coin.SoShapeHints()
-        self._hints.vertexOrdering.setValue(coin.SoShapeHints.UNKNOWN_ORDERING)
-        self._hints.shapeType.setValue(coin.SoShapeHints.UNKNOWN_SHAPE_TYPE)
-        # SoDrawStyle LINES renders polygon edges only (wireframe mesh view).
-        self._draw_style = coin.SoDrawStyle()
-        self._draw_style.style.setValue(coin.SoDrawStyle.LINES)
+
         self._coords = coin.SoCoordinate3()
         self._face_set = coin.SoIndexedFaceSet()
-        self._sep.addChild(self._hints)
-        self._sep.addChild(self._draw_style)
-        self._sep.addChild(self._coords)
-        self._sep.addChild(self._face_set)
+        lines = coin.SoDrawStyle()
+        lines.style.setValue(coin.SoDrawStyle.LINES)
+        unlit = coin.SoLightModel()
+        unlit.model.setValue(coin.SoLightModel.BASE_COLOR)
+        oneColour = coin.SoMaterialBinding()
+        oneColour.value.setValue(coin.SoMaterialBinding.OVERALL)
+        # no normals: Coin makes one for each facet
+        normals = coin.SoNormal()
+        normals.vector.setNum(0)
+        flat = coin.SoNormalBinding()
+        flat.value.setValue(coin.SoNormalBinding.PER_FACE)
+
+        def node(*children):
+            sep = coin.SoSeparator()
+            for child in children:
+                sep.addChild(child)
+            return sep
+
+        # what is drawn next to FreeCAD's own faces, edges and points
+        self._drawn = {
+            "SoBrepFaceSet": node(oneColour, normals, flat, self._coords,
+                                  self._face_set),
+            "SoBrepEdgeSet": node(oneColour, unlit, lines, self._coords,
+                                  self._face_set),
+            "SoBrepPointSet": node(oneColour, unlit, self._coords,
+                                   coin.SoPointSet()),
+        }
 
     def __init__(self, obj):
         self._init_coin_nodes()
         super().__init__(obj)   # sets obj.Proxy = self; FreeCAD calls attach()
 
-    def _inject_into_sg(self):
-        """Add _sep directly to the active 3D view scene graph.
+    def _join(self, vp):
+        """Put our nodes where FreeCAD draws the faces, edges and points of
+        fp.Shape, which is empty.  They then have the placement of the object
+        and of the volumes it is in, its colours and display mode, and are
+        hidden and deleted with it.  Nothing is done if they are there."""
+        def search(node):
+            for i in range(node.getNumChildren()):
+                child = node.getChild(i)
+                drawn = self._drawn.get(
+                    child.getTypeId().getName().getString())
+                if drawn is not None:
+                    if node.findChild(drawn) < 0:
+                        node.addChild(drawn)
+                    return      # the rest of this node is not for us
+                if hasattr(child, "getNumChildren"):
+                    search(child)
 
-        addDisplayMode() alone does not reliably activate the Coin3D node
-        in FreeCAD 1.1+, so we bypass the mode-switch and add the separator
-        directly to the root scene graph.  Guard with _in_sg so it's done
-        at most once per VP instance.
-        """
-        if getattr(self, "_in_sg", False):
-            return
-        try:
-            import FreeCADGui
-            view = FreeCADGui.ActiveDocument.ActiveView
-            sg = view.getSceneGraph()
-            sg.addChild(self._sep)
-            self._in_sg = True
-        except Exception:
-            pass
+        search(vp.SwitchNode)
 
     def attach(self, obj):
-        """Register Coin3D nodes with the scene graph display modes."""
         self._init_coin_nodes()
-        obj.addDisplayMode(self._sep, "Flat Lines")
-        obj.addDisplayMode(self._sep, "Shaded")
-        obj.addDisplayMode(self._sep, "Wireframe")
-        obj.addDisplayMode(self._sep, "Points")
-        self._inject_into_sg()
         self._rebuild(obj.Object)
 
     def updateData(self, fp, prop):
@@ -6096,8 +6106,8 @@ class ViewProviderGmshTessellated(ViewProvider):
         that cannot be represented as BRep planar faces) are displayed correctly.
         """
         self._init_coin_nodes()
-        if not hasattr(self, "_coords"):
-            return  # coin nodes unavailable (shouldn't happen after _init)
+        if fp.ViewObject is not None:
+            self._join(fp.ViewObject)
         proxy = getattr(fp, "Proxy", None)
         if proxy is None:
             return
@@ -6141,25 +6151,17 @@ class ViewProviderGmshTessellated(ViewProvider):
         attach() may have been called before the feature proxy's __setstate__
         restored vertex/facets, leaving the Coin3D nodes empty.  By the time
         onDocumentRestored fires, all proxies are fully restored, so _rebuild
-        can actually populate the mesh.  Also redo the scene-graph injection
-        because the 3D view's SG is rebuilt on document load.
+        can actually populate the mesh.
         """
         if not FreeCAD.GuiUp:
             return
-        self._init_coin_nodes()
-        self._in_sg = False      # force re-injection into the fresh SG
-        self._inject_into_sg()
         self._rebuild(fp)
 
     def getDisplayModes(self, obj):
-        return ["Flat Lines", "Shaded", "Wireframe", "Points"]
+        return []       # FreeCAD's own: Flat Lines, Shaded, Wireframe, Points
 
     def getDefaultDisplayMode(self):
         return "Flat Lines"
-
-    def setDisplayMode(self, mode):
-        """Map display mode names — required by some FreeCAD versions."""
-        return mode
 
     def __getstate__(self):
         return None
