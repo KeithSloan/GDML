@@ -4990,7 +4990,6 @@ class GDMLTessellatedExporter(GDMLSolidExporter):
         # Use more readable version
         tessVname = tessName + "_"
         # print(dir(obj))
-        vertexHashcodeDict = {}
 
         """
         tess = ET.SubElement(solids, 'tessellated', {'name': tessName})
@@ -5054,17 +5053,21 @@ class GDMLTessellatedExporter(GDMLSolidExporter):
                 if _gmsh_shape is not None and not _gmsh_shape.isNull()
                 else self.obj.Shape
             )
-            for i, v in enumerate(_export_shape.Vertexes):
-                vertexHashcodeDict[v.hashCode()] = i
-                exportDefineVertex(tessVname, placementCorrection * v.Point, i)
+            # The facets of a shape need not share their vertices: those of
+            # Gmsh do not.  Each point is written once all the same.
+            numbers = {}
+            for v in _export_shape.Vertexes:
+                point = tuple(v.Point)
+                if point not in numbers:
+                    numbers[point] = len(numbers)
+                    exportDefineVertex(tessVname, placementCorrection * v.Point,
+                                       numbers[point])
 
             for f in _export_shape.Faces:
-                vertexes = f.OuterWire.OrderedVertexes
-                if len(vertexes) in (3, 4):
-                    self._addFacet(
-                        tess, tessVname,
-                        [vertexHashcodeDict[v.hashCode()] for v in vertexes],
-                        [v.Point for v in vertexes])
+                points = [v.Point for v in f.OuterWire.OrderedVertexes]
+                if len(points) in (3, 4):
+                    self._addFacet(tess, tessVname,
+                                   [numbers[tuple(p)] for p in points], points)
         self._exportScaled()
 
 
@@ -5119,13 +5122,16 @@ class GDMLTetrahedronExporter(GDMLSolidExporter):
         mul = GDMLShared.getMult(self.obj)
         scale = self.getScale() if self.hasScale() else (1, 1, 1)
         volumes = []
+        points = {}     # the corners, each written once
         for count, tetra in enumerate(self.obj.Proxy.getTetra(self.obj)):
             tetraName = f"{self.name()}_{count}"
             attrs = {"name": tetraName}
             for n, corner in enumerate(tetra, 1):
-                attrs[f"vertex{n}"] = f"{tetraName}v{n}"
-                exportDefine(attrs[f"vertex{n}"],
-                             [mul * c * s for c, s in zip(corner, scale)])
+                point = tuple(mul * c * s for c, s in zip(corner, scale))
+                if point not in points:
+                    points[point] = f"{self.name()}_v{len(points)}"
+                    exportDefine(points[point], point)
+                attrs[f"vertex{n}"] = points[point]
             ET.SubElement(solids, "tet", attrs)
             volume = createXMLvolume("LV_" + tetraName)
             addVolRef(volume, "LV_" + tetraName, self.obj, tetraName)

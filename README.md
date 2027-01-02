@@ -213,6 +213,8 @@ Creates a tetrahedral mesh of a shape using Gmsh and exports it as a GDML Assemb
 
 As with Gmsh Tessellate, select one object, several, or a volume or group for all the solids in it. With several, each gets an element size to suit it, unless **Size to suit each object** is unticked, and the 5000 are for all together.
 
+Where a volume holds several solids, as after importing a STEP file, each gets a volume of its own for its tetrahedra, `LV-<name>`, the same one as for Gmsh Tessellate. Use **Set SensDet** on that volume to make all its tetrahedra a sensitive detector.
+
 Documents with a tetrahedral mesh have to be exported again with 2.2.23 or later: Geant4 could not read the GDML files written before.
 
 ### Check Overlaps

@@ -500,6 +500,23 @@ Tessellate, the first test file with Gmsh tessellations in it; and a command tes
 with the first. Both are exported the same in the three ways and match FreeCAD in
 Geant4. `calcCenterOfMass.py` now measures Gmsh tessellations.
 
+## GDML 2.2.28 — smaller files, and volumes for tetrahedra, January 2027
+
+- The corners of the facets of a Gmsh tessellation were written again for each
+  facet. Each point is now written once, for tetrahedra too. The solids are the
+  same.
+- **Tetrahedron** on a STEP model gives each solid a volume of its own,
+  `LV-<name>`, as Gmsh Tessellate does, so that it can be a sensitive detector.
+  Both meshes of a solid go in the same one. Meshing again adds it to a document
+  made before.
+
+| check (Linux, FreeCAD 26.3) | result |
+|---|---|
+| Menu commands | 129 tests, all `OK` |
+| Export check (`run_export_check.sh`) | `PASS`, 108 files |
+| Geant4 | 90 of 90 load; 89 the same as FreeCAD, `Sweep` differs as before |
+| Against 2.2.27 | 105 exports the same, byte for byte; `Screws_Gmshed` 4.0 MB, now 1.5 MB, and the two `Tetrahedra-*` files about half the size, each with the same facets and tetrahedra |
+
 ## TODO
 
 - [x] **FreeCAD 1.1.4**: full run, Geant4 comparison, compare with 1.1.3.

@@ -352,6 +352,22 @@ def hasOwnVolume(obj):
                for v in Part.getShape(other).Vertexes)
 
 
+def volumeForMesh(obj):
+    """Where the tessellation or the tetrahedra of obj go: (volume, placed).
+    The volume of obj if it is its own (placed is False).  Otherwise one next
+    to obj, with the placement of obj (placed is True), the same for both
+    kinds of mesh. """
+    if hasOwnVolume(obj):
+        return holderOf(obj), False
+    for kind in ("tessellated", "tetrahedra"):
+        mesh = getattr(obj, kind, None)
+        if mesh is not None and holderOf(mesh) not in (None, holderOf(obj)):
+            return holderOf(mesh), True
+    vol = createPartVol(obj)
+    vol.Placement = obj.Shape.Placement
+    return vol, True
+
+
 def insertPartVol(objPart, LVname, solidName):
     from .importGDML import addSurfList
 
@@ -3138,18 +3154,13 @@ class AddTessellateTask:
         self.operationType = 1
         if getattr(self.obj, "tessellated", None) is not None:
             self.operationType = 2
-        ownVolume = hasOwnVolume(self.obj)
-        if not ownVolume:
-            # the new volume gets the placement of the solid
+        vol, placed = volumeForMesh(self.obj)
+        if placed:
+            # the volume has the placement of the solid
             place = self.obj.Shape.Placement.inverse()
             self.vertex = [place.multVec(v) for v in self.vertex]
         if getattr(self.obj, "tessellated", None) is None:
             name = "GDMLTessellate_" + self.obj.Label
-            if ownVolume:
-                vol = holderOf(self.obj)
-            else:
-                vol = createPartVol(self.obj)
-                vol.Placement = self.obj.Shape.Placement
             self.tess = vol.newObject("Part::FeaturePython", name)
             GDMLGmshTessellated(
                 self.tess, self.obj, getMeshLen(self.obj), self.vertex,
@@ -3160,11 +3171,8 @@ class AddTessellateTask:
             self.obj.tessellated = self.tess
             # Suppress original from GDML export — tessellated version replaces it
             replaceInExport(self.obj)
-        elif not ownVolume and holderOf(
-                self.obj.tessellated) == holderOf(self.obj):
+        elif holderOf(self.obj.tessellated) != vol:
             # made by 2.2.23 or before, which did not give it a volume
-            vol = createPartVol(self.obj)
-            vol.Placement = self.obj.Shape.Placement
             vol.addObject(self.obj.tessellated)
         intoWorld(holderOf(self.obj.tessellated))
         print(f"Number of Facets {len(self.facets)}")
@@ -3889,24 +3897,34 @@ class AddTetrahedronTask:
     def makeObject(self, obj, tetra):
         """Put the tetrahedra in the object made before, or in a new one."""
         from .GDMLObjects import GDMLTetrahedron, ViewProvider
+        from .GDMLWorld import intoWorld
 
         made = madeTetrahedra(obj)
+        if made is not None and not hasattr(obj, "tetrahedra"):
+            # made before 2.2.23: link them
+            obj.addProperty("App::PropertyLinkGlobal", "tetrahedra", "Base")
+            obj.tetrahedra = made
+        vol, placed = volumeForMesh(obj)
+        if placed:
+            # the volume has the placement of the solid
+            place = obj.Shape.Placement.inverse()
+            tetra = [[place.multVec(FreeCAD.Vector(*corner))
+                      for corner in corners] for corners in tetra]
         if made is not None:
             made.Proxy.setTetra(made, tetra)
+            if holderOf(made) != vol:
+                # made by 2.2.27 or before, which did not give them a volume
+                vol.addObject(made)
         else:
-            holder = next((x for x in obj.InList if x.TypeId == "App::Part"),
-                          None)
-            name = "GDMLTetrahedron_" + obj.Name
-            if holder is not None:
-                made = holder.newObject("Part::FeaturePython", name)
-            else:
-                made = obj.Document.addObject("Part::FeaturePython", name)
+            made = vol.newObject("Part::FeaturePython",
+                                 "GDMLTetrahedron_" + obj.Name)
             GDMLTetrahedron(made, tetra, "mm", getObjectMaterial(obj))
             ViewProvider(made.ViewObject)
             made.ViewObject.DisplayMode = "Wireframe"
         if not hasattr(obj, "tetrahedra"):
             obj.addProperty("App::PropertyLinkGlobal", "tetrahedra", "Base")
         obj.tetrahedra = made
+        intoWorld(vol)
         return made
 
 
